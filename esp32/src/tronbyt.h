@@ -1,0 +1,25 @@
+// Tronbyt `GET /{device_id}/next` client (port of relay/src/upstream.rs).
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "anim.h"
+#include "tbl_link.h"
+
+struct TronbytImage {
+  uint8_t *webp;       // = animWebpBuffer(); do not free
+  size_t length;
+  uint32_t dwellMs;    // Tronbyt-Dwell-Secs clamped to 1..60 s, default 15 s
+  uint8_t brightness;  // Tronbyt-Brightness clamped to 0..100, default 100
+};
+
+// Latest SAMD51 telemetry, forwarded as X-M4-* headers (like the relay saw).
+extern TlStatusReq gSamdTelemetry;
+extern volatile bool gSamdTelemetryValid;
+
+extern int16_t gLastHttpStatus;
+
+// Call with the slot in BUILDING (animBeginBuild()): writes the body into
+// the shared WebP buffer.
+AnimError tronbytFetch(TronbytImage *out);

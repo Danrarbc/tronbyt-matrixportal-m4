@@ -1,0 +1,8 @@
+{
+  "name": "tbl_link",
+  "version": "0.1.0",
+  "description": "Shared framing (header, CRC32, payload structs) for the SAMD51 <-> ESP32 SPI link. See ../../PROTOCOL.md.",
+  "frameworks": "arduino",
+  "platforms": ["atmelsam", "espressif32"],
+  "build": { "srcDir": "src", "includeDir": "src" }
+}

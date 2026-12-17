@@ -1,0 +1,19 @@
+{
+  "name": "libwebp-decoder",
+  "version": "1.5.0",
+  "description": "Decoder + demux subset of libwebp 1.5.0 (portable C only, no SIMD), vendored for the ESP32 AirLift. See README.vendored.md.",
+  "license": "BSD-3-Clause",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": ".",
+    "includeDir": ".",
+    "srcFilter": [
+      "+<src/dec/*.c>",
+      "+<src/demux/*.c>",
+      "+<src/dsp/*.c>",
+      "+<src/utils/*.c>"
+    ],
+    "flags": ["-O2", "-I src", "-Wno-unused-function", "-DWEBP_ALLOC_HOOKS"]
+  }
+}

@@ -1,0 +1,53 @@
+#pragma once
+
+#include "tbl_link.h"
+
+// ---- Panel (same meaning as firmware/arduino secrets.h) ----
+// The link format is fixed at 64x32 (TL_PANEL_WIDTH/HEIGHT in tbl_link.h).
+#define PANEL_WIDTH TL_PANEL_WIDTH
+#define PANEL_HEIGHT TL_PANEL_HEIGHT
+// 6 = 64 shades per channel (max for RGB565). Lower to 4/3 if it flickers.
+#define BIT_DEPTH 6
+// HUB75 address lines: 3 (16px), 4 (32px) or 5 (64px) high.
+#define ADDR_PIN_COUNT 4
+// "BGR" if red/blue are swapped, "RBG" if green/blue are swapped.
+#define COLOR_ORDER "RGB"
+
+// ---- Link to the ESP32 (pins from the matrixportal_m4 variant.h) ----
+// SPIWIFI (= SPI, SERCOM3): SCK 34, MISO 35, MOSI 36.
+// SPIWIFI_SS 33 -> ESP32 GPIO5 (CS)
+// SPIWIFI_ACK 31 <- ESP32 GPIO33 (READY, active high in this protocol)
+// ESP32_RESETN 30 -> ESP32 EN
+// ESP32_GPIO0 29 -> ESP32 GPIO0 (boot strap: HIGH = run app)
+// Serial2 (RX 27, TX 28) <-> ESP32 UART0 (log output, and flashing)
+#define LINK_SPI_HZ 8000000UL
+#define LINK_SPI_MODE SPI_MODE0  // must match LINK_SPI_MODE in esp32/src/config.h
+
+// Every wait on the ESP32 is bounded (the stock WiFiNINA driver's untimed
+// busy-wait is what froze the old client).
+#define LINK_READY_TIMEOUT_MS 50   // READY high before a transaction
+// During a frame download the ESP32 decodes each frame on demand before it
+// raises READY, so those transfers wait longer. The ESP32 rejects images
+// whose measured worst case exceeds LINK_FRAME_BUDGET_MS (600 ms) before it
+// offers them, so this leaves 400 ms of margin.
+#define LINK_FRAME_READY_TIMEOUT_MS 1000
+#define LINK_LOW_WAIT_US 2000      // READY low after a transaction
+#define LINK_RETRIES 3             // per command / per frame
+
+// Poll the ESP32 status this often (also the latency to notice a new image).
+#define STATUS_POLL_MS 250
+// Reset the ESP32 after this many consecutive failed exchanges...
+#define LINK_FAILS_BEFORE_ESP_RESET 12
+// ...but not more often than this (it needs ~1 s to boot + WiFi time).
+#define ESP_RESET_MIN_INTERVAL_MS 30000
+// The ESP32 must say hello within this after a reset.
+#define ESP_BOOT_TIMEOUT_MS 8000
+// Give up and reset the whole board after this many ESP32 resets in a row
+// without one successful exchange in between.
+#define ESP_RESETS_BEFORE_BOARD_RESET 5
+
+// Mark content as stale (one dim red pixel, bottom-right) when no new image
+// has arrived for this long; Tronbyt dwell is at most 60 s.
+#define STALE_MS 180000UL
+// With nothing cached, draw a status screen after this long.
+#define STATUS_SCREEN_AFTER_MS 5000UL

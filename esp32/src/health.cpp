@@ -1,0 +1,161 @@
+// Minimal HTTP status endpoint on port 80, served from loop().
+//
+// A raw WiFiServer instead of the WebServer library: one listening socket,
+// one 1.5 KB stack buffer per request, nothing allocated between requests.
+// Requests are answered between images, so a request that arrives during a
+// WebP decode waits for it (tens of ms). The SPI link runs in its own task
+// and is never blocked by this.
+
+#include "health.h"
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_heap_caps.h>
+#include <esp_system.h>
+#include <esp_timer.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "anim.h"
+#include "config.h"
+#include "link_slave.h"
+#include "tronbyt.h"
+
+HealthStats gHealth;
+
+static WiFiServer gServer(HEALTH_HTTP_PORT);
+static bool gStarted = false;
+
+static const char *resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "external";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "other_wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    default: return "unknown";
+  }
+}
+
+static uint32_t ageS(uint32_t sinceMs) {
+  return sinceMs == 0 ? 0xFFFFFFFFu : (millis() - sinceMs) / 1000u;
+}
+
+static int buildJson(char *out, size_t cap) {
+  TlStatusReq t = gSamdTelemetry;  // struct copy; written by the link task
+  bool samd = gSamdTelemetryValid;
+  esp_reset_reason_t rr = esp_reset_reason();
+  // "Never" ages are reported as -1.
+  long lastReady = gHealth.lastReadyMs ? (long)ageS(gHealth.lastReadyMs) : -1;
+  long lastShown = gHealth.lastShownMs ? (long)ageS(gHealth.lastShownMs) : -1;
+  long samdAge = gHealth.samdTelemetryMs ? (long)ageS(gHealth.samdTelemetryMs) : -1;
+  return snprintf(
+      out, cap,
+      "{\"fw\":\"%s\",\"hostname\":\"%s\",\"transport\":\"%s\","
+      "\"esp32\":{\"uptime_s\":%u,\"reset_reason\":\"%s\",\"reset_reason_code\":%d,"
+      "\"free_heap\":%u,\"min_free_heap\":%u,\"largest_block\":%u},"
+      "\"wifi\":{\"rssi\":%d,\"ip\":\"%s\"},"
+      "\"ws\":{\"connected\":%s,\"connects\":%u,\"disconnects\":%u},"
+      "\"images\":{\"received\":%u,\"ready\":%u,\"shown\":%u,\"decode_errors\":%u,"
+      "\"oversize_skips\":%u,\"nomem_skips\":%u,\"too_slow_skips\":%u,"
+      "\"frame_decode_errors\":%u,\"source_too_large\":%u,\"decoder_no_memory\":%u,\"fetch_fail\":%u,"
+      "\"last_ready_age_s\":%ld,\"last_shown_age_s\":%ld,\"slot_state\":%u,"
+      "\"last_error\":%u,\"last_http_status\":%d},"
+      "\"link\":{\"transactions\":%u,\"rx_errors\":%u,\"slowest_frame_ms\":%u},"
+      "\"decoder\":{\"last_peak\":%u,\"max_peak\":%u,\"largest_alloc\":%u,"
+      "\"min_free\":%u},"
+      "\"samd51\":{\"valid\":%s,\"telemetry_age_s\":%ld,\"uptime_s\":%u,"
+      "\"reset_cause\":%u,\"resets\":%u,\"link_errors\":%u,\"esp_resets\":%u,"
+      "\"anims_shown\":%u,\"last_error\":%u}}\n",
+      FIRMWARE_VERSION, DEVICE_HOSTNAME, TRONBYT_TRANSPORT_WS ? "ws" : "next",
+      (unsigned)(esp_timer_get_time() / 1000000ULL), resetReasonName(rr), (int)rr,
+      (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+      WiFi.status() == WL_CONNECTED ? (int)WiFi.RSSI() : 0,
+      WiFi.localIP().toString().c_str(),
+      gHealth.wsConnected ? "true" : "false", (unsigned)gHealth.wsConnects,
+      (unsigned)gHealth.wsDisconnects,
+      (unsigned)gHealth.imagesReceived, (unsigned)gHealth.imagesReady,
+      (unsigned)gHealth.imagesShown, (unsigned)gHealth.decodeErrors,
+      (unsigned)gHealth.oversizeSkips, (unsigned)gHealth.noMemorySkips,
+      (unsigned)gHealth.tooSlowSkips, (unsigned)gHealth.frameDecodeErrors,
+      (unsigned)gHealth.sourceTooLarge, (unsigned)gHealth.decoderNoMemory, (unsigned)gLinkStatus.fetchFail, lastReady, lastShown, (unsigned)gAnim.state,
+      (unsigned)gLinkStatus.lastError, (int)gLastHttpStatus,
+      (unsigned)gLinkTransactions, (unsigned)gLinkRxErrors,
+      (unsigned)((gLinkSlowestFrameUs + 999) / 1000),
+      (unsigned)gDecoderMem.lastPeak, (unsigned)gDecoderMem.maxPeak,
+      (unsigned)gDecoderMem.largestAlloc, (unsigned)gDecoderMem.minFree,
+      samd ? "true" : "false", samdAge, (unsigned)t.uptime_s,
+      (unsigned)t.reset_cause, (unsigned)t.resets, (unsigned)t.link_errors,
+      (unsigned)t.esp_resets, (unsigned)t.anims_shown, (unsigned)t.last_error);
+}
+
+static void respond(WiFiClient &client, const char *status, const char *type,
+                    const char *body) {
+  char head[160];
+  int n = snprintf(head, sizeof(head),
+                   "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %u\r\n"
+                   "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+                   status, type, (unsigned)strlen(body));
+  client.write((const uint8_t *)head, (size_t)n);
+  client.write((const uint8_t *)body, strlen(body));
+}
+
+void healthService(bool wifiUp) {
+  if (!wifiUp) return;
+  if (!gStarted) {
+    gServer.begin();
+    gServer.setNoDelay(true);
+    gStarted = true;
+    Serial.printf("[health] serving http://%s/status (DHCP hostname %s)\n",
+                  WiFi.localIP().toString().c_str(), DEVICE_HOSTNAME);
+  }
+  WiFiClient client = gServer.accept();
+  if (!client) return;
+
+  // Read only the request line; the rest of the request is ignored.
+  char line[96];
+  size_t len = 0;
+  uint32_t start = millis();
+  bool gotLine = false;
+  while (millis() - start < HEALTH_REQUEST_TIMEOUT_MS && client.connected()) {
+    int c = client.read();
+    if (c < 0) {
+      delay(1);
+      continue;
+    }
+    if (c == '\n') {
+      gotLine = true;
+      break;
+    }
+    if (c != '\r' && len + 1 < sizeof(line)) line[len++] = (char)c;
+  }
+  line[len] = '\0';
+
+  if (!gotLine) {
+    client.stop();
+    return;
+  }
+  if (strncmp(line, "GET /status", 11) == 0 &&
+      (line[11] == ' ' || line[11] == '?' || line[11] == '\0')) {
+    char body[1536];  // worst case ~1.2 KB with every counter at 10 digits
+    int n = buildJson(body, sizeof(body));
+    if (n <= 0 || n >= (int)sizeof(body)) {
+      respond(client, "500 Internal Server Error", "text/plain", "status too long\n");
+    } else {
+      respond(client, "200 OK", "application/json", body);
+    }
+  } else if (strncmp(line, "GET / ", 6) == 0) {
+    respond(client, "200 OK", "text/plain", "tronbyt-m4 dual-chip: see /status\n");
+  } else {
+    respond(client, "404 Not Found", "text/plain", "not found\n");
+  }
+  client.flush();
+  client.stop();
+}

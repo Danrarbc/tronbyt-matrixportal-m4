@@ -1,0 +1,13 @@
+# PlatformIO build output and downloaded libraries
+.pio/
+.vscode/
+
+# Local WiFi / Tronbyt settings (copy secrets.h.example)
+esp32/src/secrets.h
+
+# Built images can contain WiFi credentials
+releases/
+*.bin
+*.uf2
+
+.DS_Store

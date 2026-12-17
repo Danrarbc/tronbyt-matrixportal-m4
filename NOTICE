@@ -1,0 +1,6 @@
+Tronbyt firmware for the Adafruit Matrix Portal M4
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository includes a vendored copy of libwebp in esp32/lib/libwebp,
+Copyright (c) 2010, Google Inc., distributed under its own BSD-style license
+and patent grant (esp32/lib/libwebp/COPYING and PATENTS).

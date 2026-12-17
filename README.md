@@ -1,0 +1,698 @@
+# Dual-chip firmware: Matrix Portal M4 → Tronbyt, no relay
+
+> **Status: working, under test.** Both transports run on hardware. The
+> WebSocket build (the default) is in a multi-day unattended soak test against
+> a stock Tronbyt server, including multi-chunk animations. Install is still
+> PlatformIO + esptool; there is no browser flasher or WiFi setup portal yet.
+
+The Matrix Portal M4 has two processors:
+
+- **SAMD51** (Cortex-M4, 192 KB RAM). It drives the HUB75 panel.
+- **ESP32-WROOM-32E** "AirLift" (dual-core Xtensa, 4 MB flash, no PSRAM).
+  Adafruit ships it with NINA firmware, which turns it into a SPI WiFi modem.
+
+With stock firmware the ESP32 is only a modem, and the SAMD51 can't decode
+WebP, so Tronbyt can't drive this board directly. (This project started as a
+relay on another machine that converted Tronbyt's images into raw frames; that
+relay is no longer needed and is not part of this repository.)
+
+This firmware puts **custom firmware on both chips**:
+
+```
+Tronbyt ──WS/HTTP─► ESP32 (esp32/)                   SAMD51 (samd51/)
+                  WiFi, /{id}/ws or /next,   SPI     frame cache (24 x 4 KB),
+                  WebP decode (libwebp),   ──TL──►   playback, watchdogs,
+                  frames decoded on demand link      Protomatter → HUB75 panel
+                  64x32 RGB565 frames
+```
+
+The SPI link protocol is specified in [PROTOCOL.md](PROTOCOL.md). In short:
+
+- Fixed 4128-byte transactions.
+- Magic, length and CRC32 on every frame.
+- A READY handshake line, with a timeout on every wait.
+- The SAMD51 resets the ESP32 through `ESP32_RESETN` if the ESP32 stops
+  answering.
+
+Flashing the ESP32 replaces Adafruit's NINA firmware; see "Rolling back" to
+restore it.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `PROTOCOL.md` | SPI link protocol (TL frames) |
+| `common/tbl_link/` | Shared header and CRC32/framing code, used by both projects |
+| `esp32/` | PlatformIO project for the AirLift ESP32: `env:airlift` (WebSocket, default) and `env:airlift_poll` (`/next` polling) |
+| `esp32/src/ws_client.cpp` | Tronbyt WebSocket transport |
+| `esp32/src/tronbyt.cpp` | Tronbyt `/next` polling transport |
+| `esp32/lib/libwebp/` | Vendored libwebp 1.5.0, decoder + demux only (see `README.vendored.md`) |
+| `esp32/scripts/merge_bin.py` | Post-build step that writes a single image to flash at offset 0 |
+| `samd51/` | PlatformIO project for the SAMD51; two environments (below) |
+| `samd51/src/main/` | Display firmware (`env:matrixportal`, the default) |
+| `samd51/src/passthrough/` | USB ⇄ ESP32 UART bridge for flashing (`env:esp32_passthrough`) |
+
+## Building
+
+Commands below use [PlatformIO](https://platformio.org/) (`pio`) and are run
+from the repository root.
+
+1. Configure the ESP32:
+
+   ```bash
+   cp esp32/src/secrets.h.example esp32/src/secrets.h
+   ```
+
+   Edit `secrets.h` with:
+   - the WiFi SSID and password
+   - `TRONBYT_BASE_URL`, for example `http://192.168.1.10:8000`
+   - `TRONBYT_DEVICE_ID`
+   - `TRONBYT_API_KEY`, or `""`
+
+   Without `secrets.h` the build still succeeds, using placeholders and
+   printing a `#warning`. `secrets.h` is in `.gitignore`.
+
+2. Build the ESP32 firmware:
+
+   ```bash
+   pio run -d esp32
+   ```
+
+   That builds `env:airlift`, which talks to Tronbyt over the WebSocket
+   (`ws://{base}/{device_id}/ws`). For the older `/next` polling, build
+   `env:airlift_poll` instead (`pio run -d esp32 -e
+   airlift_poll`), or set `#define TRONBYT_TRANSPORT_WS 0` in `secrets.h`.
+
+   The image to flash is
+   `esp32/.pio/build/airlift/tronbyt-airlift-merged.bin` (or
+   `.../airlift_poll/...`). It combines:
+   - the bootloader at 0x1000
+   - the partition table at 0x8000
+   - `boot_app0` at 0xe000
+   - the app at 0x10000
+
+   This is the same layout as Adafruit's `NINA_ADAFRUIT-esp32-*.bin`, so it
+   is written at offset 0.
+
+3. Build the SAMD51 firmware and the passthrough bridge:
+
+   ```bash
+   pio run -d samd51
+   ```
+
+   ```bash
+   pio run -d samd51 -e esp32_passthrough
+   ```
+
+   Panel options are in `samd51/src/main/config.h`: `BIT_DEPTH`,
+   `ADDR_PIN_COUNT` and `COLOR_ORDER`. The SAMD51 needs no WiFi settings.
+
+Build results at the time of writing:
+
+| Image | RAM | Flash |
+|---|---|---|
+| ESP32, WebSocket (`airlift`) | 54.4 KB static | 1.24 MB of the 3 MB app partition |
+| ESP32, polling (`airlift_poll`) | 53.7 KB static | 1.20 MB |
+| SAMD51 | 111.7 KB of 192 KB static, including the 96 KB frame cache | 32 KB |
+
+## Flashing
+
+The ESP32 has no USB port of its own. Its UART0 is wired to the SAMD51's
+`Serial2`, and the SAMD51 controls its `EN` and `GPIO0` pins. To flash the
+ESP32, the SAMD51 first runs a bridge sketch.
+
+### 1. Put the passthrough bridge on the SAMD51
+
+Use either method:
+
+- `pio run -d samd51 -e esp32_passthrough -t upload`
+- Double-tap reset, then copy the UF2 built from
+  `samd51/.pio/build/esp32_passthrough/firmware.bin` onto `MATRIXBOOT`
+  (convert it with `uf2conv.py -f 0x55114460 -b 0x4000`).
+
+On start, the bridge does three things:
+
+1. Holds ESP32 `GPIO0` low.
+2. Pulses `EN`, so the ESP32 boots into its ROM serial bootloader.
+3. Copies bytes between USB and `Serial2`. It follows the host's baud rate,
+   and the red LED flickers on traffic.
+
+The bridge source is `samd51/src/passthrough/main.cpp`:
+
+<details><summary>passthrough sketch</summary>
+
+```cpp
+#include <Arduino.h>
+
+static uint32_t currentBaud = 115200;
+static uint32_t lastActivityMs = 0;
+
+static void enterEspBootloader() {
+  pinMode(SPIWIFI_SS, OUTPUT);
+  digitalWrite(SPIWIFI_SS, HIGH);
+  pinMode(ESP32_GPIO0, OUTPUT);
+  pinMode(ESP32_RESETN, OUTPUT);
+  digitalWrite(ESP32_GPIO0, LOW);  // strap: download mode
+  digitalWrite(ESP32_RESETN, LOW);
+  delay(100);
+  digitalWrite(ESP32_RESETN, HIGH);
+  delay(100);
+  pinMode(ESP32_GPIO0, INPUT);     // strap is only sampled at reset
+}
+
+void setup() {
+  pinMode(LED_BUILTIN, OUTPUT);
+  Serial.begin(currentBaud);
+  Serial2.begin(currentBaud);
+  enterEspBootloader();
+}
+
+void loop() {
+  uint32_t baud = Serial.baud();
+  if (baud != 0 && baud != currentBaud) {
+    currentBaud = baud;
+    Serial2.end();
+    Serial2.begin(currentBaud);
+  }
+  uint8_t buf[256];
+  int n = Serial.available();
+  if (n > 0) {
+    if (n > (int)sizeof(buf)) n = sizeof(buf);
+    n = Serial.readBytes((char *)buf, n);
+    Serial2.write(buf, n);
+    lastActivityMs = millis();
+  }
+  n = Serial2.available();
+  if (n > 0) {
+    if (n > (int)sizeof(buf)) n = sizeof(buf);
+    n = Serial2.readBytes((char *)buf, n);
+    Serial.write(buf, n);
+    lastActivityMs = millis();
+  }
+  digitalWrite(LED_BUILTIN, millis() - lastActivityMs < 50 ? HIGH : LOW);
+}
+```
+</details>
+
+### 2. Flash the ESP32 with esptool
+
+esptool can't toggle the ESP32's reset or boot pins through the bridge,
+because the bridge already did that. So disable its reset sequences, and stay
+at 115200:
+
+```bash
+esptool --port /dev/cu.usbmodemXXXX --baud 115200 --before no-reset --after no-reset write-flash 0 esp32/.pio/build/airlift/tronbyt-airlift-merged.bin
+```
+
+Notes:
+
+- `esptool` is the Python package (`pip3 install --user esptool`, v5 syntax
+  shown). Older v4 releases spell the options `--before no_reset --after
+  no_reset write_flash`.
+- If it fails to sync, press the Matrix Portal's reset button once. The
+  bridge then restarts and puts the ESP32 back into its bootloader. Then
+  rerun the command.
+- To erase everything first (optional), run `erase-flash` with the same port
+  and reset options.
+
+### 3. Put the display firmware back on the SAMD51
+
+```bash
+pio run -d samd51 -e matrixportal -t upload
+```
+
+You can also use a UF2 of `samd51/.pio/build/matrixportal/firmware.bin`. On
+boot, the display firmware holds `GPIO0` high and pulses `EN`, so the ESP32
+boots the new application.
+
+Open the SAMD51's USB serial at 115200 to see both chips' logs. ESP32 lines
+are prefixed `[esp] `.
+
+## What you should see
+
+1. Red, green and blue self-test.
+2. A status screen until the first image arrives. It is a rectangle outline
+   with a moving dot:
+   - **dim red**: no valid answer from the ESP32
+   - **dim blue**: the ESP32 is up but WiFi isn't connected yet
+   - **teal**: WiFi is up, waiting for the first image
+3. Tronbyt content.
+
+   The ESP32 fetches the next image as soon as the SAMD51 has pulled the
+   current one, so changes are seamless. The panel freezes for about 120 ms
+   at each change while frames transfer.
+
+   If no new image arrives for 3 minutes, the bottom-right pixel turns dim
+   red and the cached image keeps playing.
+
+### What to look for in the serial log (WebSocket build)
+
+All ESP32 lines arrive on the SAMD51's USB serial prefixed `[esp] `. A good
+start looks like this (ids, counters and sizes will differ):
+
+```
+[esp] [boot] MatrixPortal-M4-DualChip 0.3.1+dual-chip, transport websocket
+[esp] [heap] after init: free ..., min ..., largest ...
+[esp] [wifi] connected, IP 192.168.x.y, RSSI -5x
+[esp] [ws] connecting to ws://192.168.1.10:8000/abcd1234/ws
+[esp] [ws] connected (#1)
+[esp] [ws] <- {"dwell_secs":15}
+[esp] [ws] <- {"brightness":...}            (only when it changes)
+[esp] [anim] 64x32, 1 src frames -> 1 kept, 150 loops, 15000 ms; check pass 1 ms, slowest frame 900 us, worst GET_FRAME ~3 ms, pull ~4 ms
+[esp] [anim] decoder memory: before WebPAnimDecoderNew free 8xxxx, largest 6xxxx; libwebp peak 4xxxx B, min free during decode 3xxxx
+[esp] [anim] id 123456789 ready (dwell 15000 ms, brightness ...%, 2345 bytes)
+[esp] [heap] after build: free ..., min ..., largest ...
+[esp] [ws] -> {"queued":1}
+Image 123456789: 1 frames, 15000 ms dwell, ...        (SAMD51 pulled it)
+[esp] [ws] -> {"displaying":1}
+[esp] [ws] <- {"dwell_secs":...}                       (next image arrives
+[esp] [anim] id 123456790 ready ...                     right away and waits)
+[esp] [ws] -> {"queued":2}
+...                                                     (~dwell later)
+Image 123456790: ...
+[esp] [ws] -> {"displaying":2}
+```
+
+What each part proves:
+
+- `[ws] connected` right after WiFi: upgrade accepted (device id and API key
+  are right). `connect failed (rc -1, HTTP 404) - wrong device id?` means
+  the server does not know `TRONBYT_DEVICE_ID`; HTTP 401/403 means the key.
+- A `{"displaying":n}` after each SAMD51 `Image ...` line, and the next
+  `<- {"dwell_secs"...}` shortly after it: the v1 ACK flow works. On the
+  server, the device page should show protocol WS with firmware
+  `0.3.1+dual-chip`.
+- The `Image ...` lines about one dwell apart: images change on time.
+- `[heap] after build ... min` staying above ~10 KB over several images.
+- `[anim] decoder memory: ... libwebp peak P B, min free during decode M`:
+  P is what this image's decoder really took (expect ~45–60 KB for
+  Tronbyt's lossless 64×32), M how close the heap came to empty while it
+  ran (want it above ~15 KB). `/status` `decoder` keeps the worst of both.
+- Once a minute: `[ws] up, N images (M dropped), counter n, awaiting ...`.
+
+Warning signs:
+
+- `[ws] image #n dropped: X bytes, over WS_MAX_CHUNK_BYTES (cap 49152)`: the
+  server sent an image bigger than the receive buffer. It is ACKed and
+  skipped. Set `TRONBYT_MAX_CHUNK_SIZE_ESP=48000` on the server (see
+  "Memory" below).
+- `[anim] skip WxH source: only up to 64x32 is supported`: a 2× or other
+  oversized render. ACKed and skipped (error 15) before any decoding.
+- `[anim] reject: worst GET_FRAME ~N ms ... budget 600` or `pull ~N ms
+  (budget 4000)`: an image that would take too long to decode frame by
+  frame for the SAMD51. ACKed and skipped.
+- A failed decode prints one line saying which of two things happened.
+  Since 0.3.1 every libwebp allocation goes through a hook, so the firmware
+  knows whether one failed:
+  - `[anim] check pass: OUT OF MEMORY at source frame N: libwebp asked for
+    X B ... Before WebPAnimDecoderNew: free F, largest L; now free ...,
+    largest ...; libwebp held H, peak P`: the heap ran out. Error 14
+    (`decoder out of memory`, `/status` `decoder_no_memory`); in a GET_FRAME
+    the SAMD51 gets `TL_ERR_NO_MEMORY` (9) and retries. `X` says what failed:
+    ~8 KB is a canvas, ~12.5 KB the VP8L pixel/row buffer, 15–24 KB the VP8L
+    Huffman tables.
+  - `[anim] check pass: CORRUPT bitstream at source frame N (VP8L, B bytes,
+    header status S); no allocation failed ...` or `CORRUPT container: the
+    demuxer rejected ...`: the file really is bad. Error 7 (`corrupt webp`);
+    in a GET_FRAME, `TL_ERR_DECODE` (8).
+  `[ws] image #n (...) not shown: error E (name); ACKing` follows either one.
+- `[ws] disconnected: ...` followed by `[ws] connecting ...` with growing
+  gaps (2 s, 4 s ... 60 s): the socket keeps dropping; the reason is in the
+  disconnect line.
+- `silent too long (no pong)`: nothing came back for 75 s, not even a pong.
+- `[ws] replacing not-yet-shown image`: a pushed/immediate image arrived;
+  normal for previews, suspicious if it happens on every image.
+
+## Unattended monitoring: `GET /status`
+
+Without a serial connection (USB power brick), the ESP32 reports its health
+over the network:
+
+```bash
+curl -s http://tronbyt-m4/status
+```
+
+Use the IP address if your router doesn't register DHCP hostnames. The ESP32
+announces itself to DHCP as **`tronbyt-m4`** (`DEVICE_HOSTNAME` in
+`esp32/src/config.h`; override it in `secrets.h`), so a DHCP reservation
+keeps the address stable. The URL is also printed at boot:
+`[health] serving http://<ip>/status`.
+
+It answers on port 80 with one line of JSON. All counters are since the
+ESP32 booted:
+
+| Field | Meaning |
+|---|---|
+| `fw`, `hostname`, `transport` | firmware version, DHCP name, `"ws"` or `"next"` |
+| `esp32.uptime_s`, `reset_reason` (+ `_code`) | ESP32 uptime and `esp_reset_reason()`: `poweron`, `software`, `panic`, `task_wdt`, `int_wdt`, `brownout`, ... |
+| `esp32.free_heap`, `min_free_heap`, `largest_block` | heap now, lowest ever, largest allocatable block |
+| `wifi.rssi`, `wifi.ip` | signal strength (dBm) and address |
+| `ws.connected`, `connects`, `disconnects` | WebSocket state; `connects` − 1 = reconnects |
+| `images.received` | WebP images that arrived from Tronbyt |
+| `images.ready` | of those, decoded successfully |
+| `images.shown` | pulled by the SAMD51 (started showing) |
+| `images.decode_errors`, `oversize_skips`, `too_slow_skips`, `frame_decode_errors`, `source_too_large`, `decoder_no_memory`, `nomem_skips`, `fetch_fail` | failures by kind: corrupt (rejected by the integrity pass); bigger than the 48 KB buffer; GET_FRAME would be too slow; a GET_FRAME decode found a corrupt frame; source canvas over 64×32; libwebp ran out of heap (check pass or GET_FRAME); (unused since 0.3.0); `fetch_fail` counts all of them plus HTTP/WS errors |
+| `images.last_ready_age_s`, `last_shown_age_s` | seconds since the last decoded / shown image (`-1` = never) |
+| `images.slot_state`, `last_error`, `last_http_status` | 0 empty, 1 building, 2 ready; ESP32 error code (`anim.h`); last `/next` HTTP status |
+| `decoder.last_peak`, `max_peak`, `largest_alloc`, `min_free` | heap held by libwebp in the last decode and the worst since boot, its largest single request, and the lowest free heap seen while any decode ran (bytes; 0 = no decode yet) |
+| `link.transactions`, `link.rx_errors`, `link.slowest_frame_ms` | SPI transactions with the SAMD51, requests that failed framing/CRC on the ESP32 side, and the slowest on-demand frame decode since boot (must stay well under the SAMD51's 1000 ms) |
+| `samd51.*` | the SAMD51's own telemetry from its last status poll (every 250 ms): `uptime_s`, `reset_cause` (RCAUSE bits: 0x01 power-on, 0x10 reset button, 0x20 watchdog, 0x40 software), `resets`, `link_errors` (its failed exchanges), `esp_resets` (times it reset the ESP32), `anims_shown`, `last_error`, and `telemetry_age_s` (a large value means the SAMD51 stopped polling) |
+
+For a 24-hour test, poll it every minute or so, e.g.
+`while sleep 60; do curl -s -m 5 http://tronbyt-m4/status; done >> m4-health.jsonl`.
+
+What to watch:
+
+- `last_shown_age_s` should stay below the dwell plus a few seconds.
+- `samd51.uptime_s` and `esp32.uptime_s` only go up; a drop means a reset,
+  and `reset_reason` / `samd51.reset_cause` say which kind.
+- `min_free_heap` and `largest_block` should level off, not trend down.
+- `ws.disconnects`, `link.rx_errors` and `samd51.link_errors` should grow
+  slowly or not at all.
+
+Cost: one listening socket and a 1.5 KB stack buffer while a request is
+answered. It is a raw `WiFiServer`, not the `WebServer` library. It is
+served from `loop()` between images (a request during a decode waits tens of
+ms) and never touches the SPI link task. Only `/status` and `/` exist; there
+is no authentication, and nothing can be changed through it.
+
+## Rolling back to stock NINA firmware
+
+This restores Adafruit's stock firmware, so WiFiNINA sketches and
+CircuitPython's `adafruit_esp32spi` work again.
+
+1. Note your current NINA version before switching (a WiFiNINA sketch can
+   print it with `WiFi.firmwareVersion()`).
+2. Download the matching `NINA_ADAFRUIT-esp32-<version>.bin` from
+   <https://github.com/adafruit/nina-fw/releases>. The latest at the time of
+   writing is 3.4.0. That file is also a merged image for offset 0.
+3. Put the passthrough bridge on the SAMD51 (step 1 above), then run:
+
+   ```bash
+   esptool --port /dev/cu.usbmodemXXXX --baud 115200 --before no-reset --after no-reset write-flash 0 NINA_ADAFRUIT-esp32-<version>.bin
+   ```
+
+4. Flash your usual SAMD51 sketch or CircuitPython back onto the board.
+
+Writing at offset 0 replaces the bootloader, the partition table and the app,
+so nothing of this firmware remains. The only possible leftovers are NVS
+entries; this firmware calls `WiFi.persistent(false)`, so it shouldn't write
+any. Run `erase-flash` first if you want a clean slate.
+
+## Design notes
+
+### ESP32: Arduino framework, not ESP-IDF
+
+`framework = arduino` on `espressif32@9.0.0` (arduino-esp32 on ESP-IDF 5).
+Arduino gives a working WiFi, HTTP and TLS client in a few lines. All the
+IDF pieces this firmware needs are still called directly:
+
+- the `spi_slave` driver, with interrupt callbacks driving READY
+- `heap_caps`
+- pinned FreeRTOS tasks
+
+The cost is about 20–30 KB more RAM than a bare IDF app. Static RAM is
+53.7 KB, and that budget is spelled out below. If heap turns out too tight on
+hardware, the code ports to plain ESP-IDF almost unchanged: only `HTTPClient`
+and `WiFi` would need replacing, with `esp_http_client` and `esp_wifi`.
+
+### Memory budget on the ESP32 (no PSRAM)
+
+Since 0.3.0 there is **no frame store**: the ESP32 keeps only the received
+WebP and a plan of which frames to show, and decodes a frame when the SAMD51
+asks for it.
+
+How an image flows:
+
+1. The WebP is received into **one 48 KB buffer allocated at boot**
+   (`WS_MAX_CHUNK_BYTES`), for both the WebSocket and `/next`. Allocating it
+   once, while the heap is still unfragmented, means a later
+   fragmentation-induced allocation failure can't make an image
+   unreceivable. That failure is what dropped every 42–45 KB Perlin Noise
+   chunk on 0.2.0 ("no memory").
+2. **Integrity pass** (`animPrepare`): the whole animation is decoded once,
+   with the pixels discarded. A truncated or corrupt image is rejected here,
+   before the SAMD51 is offered it. The same pass reads frame durations from
+   the demuxer, works out which ≤ 24 frames to keep (sampling, fit-to-dwell,
+   repeats, ported from the original relay), and times every frame.
+3. **On demand** (`TL_GET_FRAME`, in the link task): one `WebPAnimDecoder`
+   stays open while the SAMD51 walks frames 0..n-1. It decodes forward to
+   the requested source frame and converts it to 64×32 RGB565. The last two
+   converted frames are cached, so a retried frame never rewinds the
+   decoder; a request that goes backwards resets it. The decoder is closed
+   after the last frame. A decode failure is answered with `TL_ERR_DECODE`
+   (corrupt) or `TL_ERR_NO_MEMORY` (libwebp could not allocate), never with
+   pixels.
+4. **Time budget.** From the integrity pass the ESP32 knows the worst single
+   GET_FRAME: the longest run of source frames between two kept frames
+   × the slowest frame. Images over **600 ms** per GET_FRAME, or **4 s** for
+   the whole pull, are rejected (`too_slow_skips`). The SAMD51 waits up to
+   **1000 ms** for READY during frame downloads
+   (`LINK_FRAME_READY_TIMEOUT_MS`), and still 50 ms for everything else.
+
+The pull now takes as long as decoding up to the last kept frame. Tronbyt
+64×32 frames decode in roughly 1–3 ms each on the ESP32 (estimate; the real
+number is `slowest frame` in the `[anim]` log line and `slowest_frame_ms` in
+`/status`). A 24-frame image therefore takes about 50–150 ms; long sampled
+animations take longer. The panel holds the previous frame meanwhile.
+
+| Item | Size | Lifetime |
+|---|---|---|
+| WebP receive buffer (`WS_MAX_CHUNK_BYTES`) | 48 KB | permanent, one block, allocated at boot |
+| Last-two-frames RGB565 cache | 8 KB | permanent |
+| Link DMA buffers: 2 × 4128 B | 8 KB | permanent |
+| Link task stack (libwebp runs in it now) | 8 KB (was 4) | permanent |
+| WS transport + socket (`ws://`) | ~3 KB | while connected |
+| Unread data in lwIP (TCP window 5760 B) | ≤ 6 KB | transient |
+| `WebPAnimDecoder` (one at a time), 64×32 only | **VP8L (lossless): 45–60 KB peak**, largest block 12.5–23.6 KB; VP8 (lossy): 31–51 KB. Table below | integrity pass, then again during the SAMD51's pull |
+| TLS: `https://` polling / `wss://` | ~40 KB | per request / **whole connection** |
+
+Static RAM: 54.5 KB (WebSocket build) / 53.8 KB (polling).
+
+**Decoder memory, measured.** 0.2.0 failed every Perlin Noise chunk at
+`TRONBYT_MAX_CHUNK_SIZE_ESP=24000` with error 7 while `min_free_heap` fell
+from ~54 KB to 1.3 KB. That was libwebp running out of heap, not bad files.
+Tronbyt sends lossless (VP8L) WebP, and for noisy content its decoder state
+is larger than the ~20–40 KB assumed for lossy VP8 before.
+
+These numbers come from running the firmware's own libwebp 1.5.0 on a Mac,
+with every allocation counted, on 64×32 animations of 2–32 frames (smooth
+and fine Perlin-style noise and random RGB, encoder methods 0/4/6). They are
+peaks for one decoder, allocator overhead included:
+
+| Per decoder (64×32) | VP8L (lossless) | VP8 (lossy) |
+|---|---|---|
+| 2 RGBA canvases (whole time the decoder is open) | 16 KB | 16 KB |
+| Demuxer, per-frame state | ~1–2 KB | ~1–3 KB |
+| Huffman tables (one block) | 12.5–23.6 KB | — |
+| ARGB pixels + row cache (one block) | 12.5 KB | — |
+| Transforms, Huffman groups, colour cache | ~5–8 KB | — |
+| VP8 decoder state + YUV work buffers | — | ~15–35 KB |
+| **Peak** | **45–60 KB** | **31–51 KB** |
+| Largest single block | 23.6 KB | 11.8 KB |
+
+The peak barely depends on file size or frame count, because frames are
+decoded one at a time. A 53 KB peak for fine noise matches the 0.2.0 drop to
+1.3 KB from ~54 KB free. Only 64×32 sources are accepted (see "Known
+limitations"), so this table is the whole decoder budget.
+On the board the real figure is the `[anim] decoder memory` log line and
+`/status` `decoder.max_peak`.
+
+**Expected heap with WebSocket connected** (estimate from the 0.2.0
+measurements: 111 KB free after init with the 96 KB frame store, 51 KB free
+and a 49 KB largest block with WiFi + WS up):
+
+| | 0.2.0 (measured) | 0.3.1 (expected) |
+|---|---|---|
+| Free after init | 111 KB | ~147 KB (+96 KB frame store, −48 KB buffer, −8 KB cache, −4 KB stack) |
+| Free, WS connected and idle | 51 KB | ~87 KB |
+| Largest block, WS connected | 49 KB | ~70–80 KB |
+| Lowest free while decoding 64×32 VP8L | 1.3 KB (failed) | ~27–40 KB |
+
+The receive buffer is outside these numbers' variability: it is already
+allocated. `wss://` would take ~40 KB of that headroom for the whole
+connection, so use `ws://` on the LAN.
+
+**Tronbyt server setting for this build:
+`TRONBYT_MAX_CHUNK_SIZE_ESP=48000`.**
+
+The ESP32 accepts any chunk up to 49 152 bytes. 48000 leaves a little room,
+and the server splits longer animations into chunks below it; each chunk is
+shown as its own image. The 42–45 KB Perlin Noise chunks fit. Anything
+bigger is received in 1 KB pieces, discarded, and ACKed so the server
+continues. The panel keeps showing the previous image meanwhile. The
+setting applies to every ESP-class device on that server (Tidbyts
+included), which then get more, shorter chunks. 24000 also works, with
+more chunks than needed. Don't go above 48000: those chunks would be
+dropped.
+
+**Why 48 KB and not 64 KB.** With WiFi + WS up there are ~87 KB left once
+the 48 KB buffer is taken, and a lossless decode takes up to 60 KB of it.
+That leaves ~27 KB at the worst moment for WiFi RX bursts and the
+reconnect dip (`min_free_heap` hit 8.6 KB at a reconnect on 0.2.0). A
+64 KB buffer would leave ~10–15 KB, about what killed 0.2.0. A chunk that
+is too big just costs one more chunk on the server; a heap that runs dry
+costs the image.
+
+Other limits:
+
+- **Source size is checked from the header** (`WebPGetInfo`, allocates
+  nothing) before the decoder exists. Anything wider than 64 or taller than
+  32 is skipped and ACKed: error 15, log `[anim] skip WxH source: only up
+  to 64x32 is supported (no decoder allocated)`, `/status`
+  `images.source_too_large`. Smaller sources are scaled up as before.
+- **Dropping 2× support freed no memory.** No buffer was ever sized for
+  128×64; a 2× lossless image would simply have run out of heap (~130 KB
+  needed). The real budget was always the 64×32 VP8L case above, and the
+  48 KB buffer is already as large as that case allows with ~27 KB to
+  spare. The chunk setting stays at 48000.
+- **Out of memory is reported as such**, never as a corrupt file. Error 14
+  appears in the log and in `/status` `decoder_no_memory`, and the SAMD51
+  gets `TL_ERR_NO_MEMORY` during a pull. The integrity pass is the same
+  decode as the pull, so an image that passed it is unlikely to run out
+  later unless the heap shrank in between.
+- **To trade capacity for headroom**, change these knobs:
+  - `WS_MAX_CHUNK_BYTES` and `MAX_SOURCE_PIXELS` in `esp32/src/config.h`.
+  - `TL_MAX_FRAMES` in `tbl_link.h`. It must change on both chips.
+  - `LINK_FRAME_BUDGET_MS` / `LINK_PULL_BUDGET_MS` (ESP32) together with
+    `LINK_FRAME_READY_TIMEOUT_MS` (SAMD51).
+
+### WebSocket client choice
+
+`esp_transport_ws` from ESP-IDF's `tcp_transport` component, which is
+compiled into the prebuilt Arduino SDK (`CONFIG_WS_TRANSPORT=y`). It reads a
+frame's payload in pieces of whatever size we ask for, so binary messages go
+straight into our own exactly-sized buffer, or through a 1 KB scratch buffer
+when they are too big. It answers pings itself and runs in `loop()` without
+a task of its own. Rejected:
+
+- `esp_websocket_client`: not included in this SDK build, and it adds its own
+  task plus RX and TX buffers.
+- links2004 `arduinoWebSockets`: allocates every received message whole
+  before handing it over, so a 450 KB chunk could not be refused safely.
+
+The protocol details are in [PROTOCOL.md](PROTOCOL.md), "ESP32 ⇄ Tronbyt
+server".
+
+### Behaviour kept from the original relay and Arduino client
+
+Tronbyt request, polling build (as the relay did it):
+
+- `GET {base}/{device_id}/next`, with `X-Firmware-Version`,
+  `X-Firmware-Type` and an optional `Authorization: Bearer`.
+- `Tronbyt-Dwell-Secs` is clamped to 1–60 s, default 15 s.
+- `Tronbyt-Brightness` is clamped to 0–100, default 100.
+
+Conversion (ported from the relay):
+
+- Frame durations clamped to 10–10 000 ms.
+- Sampling down to 24 frames, with durations folded into the kept frames.
+- `fit_to_dwell`, and whole-loop repeats with the leftover added to the last
+  frame.
+- Area-average resize, alpha composited over black, brightness scaling, and
+  RGB565 little-endian packing. Packing rounds every channel to 5 bits and
+  copies green's top bit into its sixth bit (`packRgb565`, same as the
+  relay's `pack_rgb565`). Truncating instead gave green one more bit than
+  red and blue, so dark greys such as dimmed grey lines turned pure green.
+
+There is one deliberate difference. When sampling, the relay keeps frame
+`start + (end - 1)`. The comment there says it means the group's midpoint,
+but the expression isn't one. This port keeps `(start + end - 1) / 2`.
+
+SAMD51 behaviour (from the earlier Arduino client):
+
+- Protomatter setup and the `COLOR_ORDER` handling.
+- The hardware watchdog (~16 s) and the 60 s software progress watchdog.
+- Reset-cause and reset counting.
+- Telemetry, now sent to the ESP32 and passed on as `X-M4-*` headers on the
+  Tronbyt request.
+
+## Known limitations
+
+- **WiFi and Tronbyt settings are compiled in.** There is no provisioning,
+  web UI or OTA. Changing them means reflashing the ESP32 through the bridge.
+- **HTTPS certificates are not verified** (`setInsecure()`). Plain HTTP on
+  the LAN is the expected setup.
+- **64×32 only, for sources too.** The frame size is part of the link
+  format, and the ESP32 accepts only sources up to 64×32: Tronbyt's 2×
+  (128×64) renders are skipped (error 15, `source_too_large`). Tronbyt
+  sends this device type 64×32, and decoding a 128×64 lossless image takes
+  ~130 KB of heap, more than the ESP32 has free next to WiFi and the receive
+  buffer.
+- **Brightness is applied by scaling pixel values**, as the relay did.
+  Protomatter has no global brightness, so low brightness loses colour depth.
+- **Prefetching shifts timing.** In polling mode `/next` is called as soon as
+  the previous image has been pulled, so an image is fetched up to one dwell
+  before it is shown. Over WebSocket the server sends the next image right
+  after the `displaying` ACK, the same way. Tronbyt's own devices prefetch
+  like this too.
+- **`immediate` is not immediate.** The SAMD51 only pulls a new image at the
+  end of its current dwell (at most 60 s), and the TL link has no way to
+  interrupt it without changing the SAMD51 firmware. A pushed image replaces
+  any not-yet-pulled one, so it is the next thing shown.
+- **Brightness changes apply to the next image.** Brightness is baked into
+  the pixels at decode time; a `{"brightness"}` message sent mid-dwell takes
+  effect when the next image is decoded.
+- **Dwell is capped at 60 s** (SAMD51 limit). Longer `dwell_secs` values,
+  e.g. for multi-chunk apps, are clamped; the SAMD51 then keeps looping the
+  image until the next one is ready.
+- **`wss://`** keeps a TLS session open (~40 KB) and validates only against
+  public CAs in the ESP-IDF bundle (no self-signed certificates). Use
+  `ws://` on the LAN.
+- **Replacing during a pull.** If a pushed image replaces the READY one in
+  the ~50 ms while the SAMD51 is pulling it, that download fails and the
+  SAMD51 shows the status screen for up to one dwell. Rare; only with
+  pushes.
+- **A failed download blanks the content.** If a download fails halfway, the
+  cache is invalid. The panel keeps the last frame for 5 s, then shows the
+  status screen until the next image. There is a single cache because a
+  second 96 KB copy doesn't fit in the SAMD51's RAM.
+- **The ESP32 loses NINA's features:**
+  - WiFiNINA sketches
+  - CircuitPython's `adafruit_esp32spi`
+  - BLE
+
+  Roll back to NINA to get them back.
+- **SPI mode 0 with slave DMA.** ESP-IDF documents a MISO timing caveat for
+  ESP32 slave DMA in modes 0 and 2. NINA runs exactly this configuration
+  (mode 0, DMA, 8 MHz) on these pins, so it should be fine. If CRC errors
+  show up in the logs, set `LINK_SPI_MODE` to mode 1 on both sides (in
+  `esp32/src/config.h` and `samd51/src/main/config.h`), or lower
+  `LINK_SPI_HZ`.
+
+## Test status
+
+Verified on hardware (Matrix Portal M4, 64x32 panel):
+
+- Boot from the merged image at offset 0, flashing through the passthrough
+  bridge with esptool v5 at 115200.
+- WiFi, `/next` polling and the WebSocket transport against a
+  stock Tronbyt server: `client_info`, `queued` / `displaying` flow, and
+  multi-chunk apps at `TRONBYT_MAX_CHUNK_SIZE_ESP=48000`.
+- The SPI link: over 100,000 transactions with 0 CRC errors.
+- On-demand decoding of lossy and lossless renders, including a
+  7-chunk animation; 128x64 sources are skipped as designed.
+- Unattended running on USB power, monitored through `/status` (soak test
+  in progress).
+
+Two hardware fixes came out of testing and must be kept: the SPI slave
+interrupt is not flagged IRAM (`bus.intr_flags = 0` in
+`esp32/src/link_slave.cpp`), and the SAMD51 transfers byte by byte instead of
+with DMA (`samd51/src/main/link_master.cpp`).
+
+Not yet exercised on purpose:
+
+- Recovery paths: `ESP32_RESETN` recovery, the `NVIC_SystemReset`
+  escalation, the WiFi-down restart and the 120 s READY-but-not-pulled
+  discard.
+- Server restart / WiFi drop reconnects over WebSocket, pushed `immediate`
+  images, and `wss://`.
+- Rollback to NINA by flashing `NINA_ADAFRUIT-esp32-*.bin` at offset 0.
+
+## License
+
+Apache License 2.0 (see `LICENSE`). The vendored libwebp in `esp32/lib/libwebp`
+keeps its own BSD-style license (see `NOTICE`).
+
+Much of this firmware was written with the help of Claude (Claude Code) and
+tested on real hardware.
