@@ -342,21 +342,83 @@ async function install() {
   }
 }
 
+const MODE_HELP = {
+  full: "Writes the display firmware and the complete ESP32 firmware. Saved settings are replaced by the ones below (or none).",
+  "esp-app": "Writes only the ESP32 application; needs this display firmware already on the board. Settings are kept unless you tick Replace.",
+  samd: "Writes only the display firmware. The ESP32 and its saved settings are not touched.",
+  "esp-full": "Writes the complete ESP32 firmware; needs this display firmware already on the board. Saved settings are replaced by the ones below (or none).",
+};
+
+// One line saying what the current fields will do (README uses the same words).
+function summarize() {
+  const mode = $("mode").value;
+  const steps = modeSteps(mode);
+  const box = $("summarybox");
+  let text;
+  let warn = false;
+  if (steps.samd && !steps.espMerged) {
+    text = "Only the display firmware will be written; the ESP32 and its saved settings stay as they are.";
+  } else if (steps.espApp && !$("replace").checked) {
+    text = "The ESP32 firmware will be updated; the saved WiFi and server settings are kept.";
+  } else {
+    let s;
+    try {
+      s = collectSettings();
+    } catch (e) {
+      s = undefined;
+      text = `Not ready: ${e.message}.`;
+      warn = true;
+    }
+    if (s === null) {
+      text = steps.espApp
+        ? "Saved settings will be erased: the board starts the setup network Tronbyt-M4-XXXX and shows SETUP."
+        : "No settings: the board starts the setup network Tronbyt-M4-XXXX and shows SETUP; join it with your phone to set it up.";
+    } else if (s) {
+      const wifi = "ssid" in s;
+      const server = !!s.url;
+      const key = s.key ? " and API key" : "";
+      if (wifi && server) text = `WiFi and server${key} will be written; the board starts straight into Tronbyt.`;
+      else if (server) text = `Server${key} will be written; the board starts the setup network Tronbyt-M4-XXXX and asks only for WiFi.`;
+      else {
+        text = `WiFi${key} will be written but no server: the board joins WiFi and waits. Add the Tronbyt device URL, or hold UP at reset later to open the setup network.`;
+        warn = true;
+      }
+    }
+  }
+  $("summary").textContent = text;
+  box.classList.toggle("warn", warn);
+}
+
 function updateModeUi() {
-  const steps = modeSteps($("mode").value);
+  const mode = $("mode").value;
+  const steps = modeSteps(mode);
   $("replacebox").hidden = !steps.espApp;
   $("settings").hidden = !(steps.espMerged || steps.espApp);
   $("samdfilebox").hidden = !steps.samd;
   $("espfilebox").hidden = !steps.espMerged;
   $("appfilebox").hidden = !steps.espApp;
+  $("modehelp").textContent = MODE_HELP[mode] || "";
+  summarize();
 }
+
+function setTheme(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  $("theme").textContent = dark ? "Light theme" : "Dark theme";
+  $("theme").setAttribute("aria-pressed", String(dark));
+}
+$("theme").addEventListener("click", () => setTheme(document.documentElement.dataset.theme !== "dark"));
+setTheme(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
 
 $("install").addEventListener("click", install);
 $("tburl").addEventListener("input", updateParsed);
 $("uselocal").addEventListener("change", toggleLocal);
 $("mode").addEventListener("change", updateModeUi);
-window.addEventListener("hashchange", readHandOff);
-updateModeUi();
+for (const id of ["tburl", "tbbase", "tbdev", "ssid", "pass", "open", "apikey", "replace"]) {
+  $(id).addEventListener("input", summarize);
+  $(id).addEventListener("change", summarize);
+}
+window.addEventListener("hashchange", () => { readHandOff(); summarize(); });
 readHandOff();
+updateModeUi();
 loadManifest();
 if (!("serial" in navigator)) log("This browser has no Web Serial. Use desktop Chrome or Edge.", "err");

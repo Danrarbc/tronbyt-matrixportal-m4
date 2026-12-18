@@ -4,89 +4,173 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Tronbyt Matrix Portal M4 installer</title>
-<style>
-  [hidden] { display: none !important; }
-  body { font-family: system-ui, sans-serif; max-width: 46em; margin: 1.5em auto; padding: 0 1em; color: #222; }
-  h1 { font-size: 1.4em; margin-bottom: .2em; }
-  .note { color: #555; font-size: .92em; }
-  fieldset { border: 1px solid #ccc; border-radius: 6px; margin: 1em 0; padding: .6em 1em 1em; }
-  legend { font-weight: 600; }
-  label { display: block; margin-top: .6em; }
-  input[type=text], input[type=password], select { width: 100%; box-sizing: border-box; padding: .4em; font-size: 1em; }
-  .cb { display: flex; gap: .5em; align-items: center; } .cb input { margin: 0; }
-  .row { display: grid; grid-template-columns: 2fr 1fr; gap: .8em; }
-  .err { color: #b00; } #version { font-weight: 600; }
-  button { font-size: 1.05em; padding: .6em 1.4em; margin-top: .6em; }
-  #pick { background: #fff6d8; border: 1px solid #e0c060; border-radius: 6px; padding: .8em 1em; margin: 1em 0; }
-  progress { width: 100%; height: 1.1em; }
-  #log { font-family: ui-monospace, Menlo, monospace; font-size: .82em; background: #111; color: #ddd;
-         height: 16em; overflow: auto; padding: .5em; border-radius: 6px; white-space: pre-wrap; }
-  #log .ok { color: #7fdc7f; } #log .warn { color: #f0c060; } #log .err { color: #ff8080; }
-</style>
+<meta name="color-scheme" content="light dark">
+<title>Matrix Portal M4 installer</title>
+<link rel="stylesheet" href="./installer.css">
 </head>
 <body>
-<h1>Tronbyt &middot; Matrix Portal M4 installer</h1>
-<p class="note">Desktop Chrome or Edge (Web Serial). Connect the Matrix Portal M4 with a USB data cable. No
-reset-button double-tap is needed when the board runs Arduino firmware, CircuitPython or this firmware.</p>
-<p id="version">Loading firmware list...</p>
-
-<fieldset>
-  <legend>What to install</legend>
-  <select id="mode">
-    <option value="full">First install / reinstall: display firmware + ESP32 firmware (replaces saved settings)</option>
-    <option value="esp-app">Update the ESP32 firmware, keep saved settings</option>
-    <option value="samd">Update the display firmware (SAMD51) only</option>
-    <option value="esp-full">Reinstall the ESP32 firmware only (replaces saved settings)</option>
-  </select>
-  <label class="cb" id="replacebox" hidden><input type="checkbox" id="replace">
-    Replace the saved settings with the ones below (empty fields erase them)</label>
-</fieldset>
-
-<fieldset id="settings">
-  <legend>Settings (optional)</legend>
-  <div class="note">Filled-in settings are written to the board with the firmware, so it starts with them.
-  Anything left empty is asked for by the board's setup portal (it shows SETUP on the panel). Nothing typed here
-  is stored or sent anywhere except to the board.</div>
-  <label for="tburl">Tronbyt device URL (as Tronbyt Manager shows it)</label>
-  <input type="text" id="tburl" autocomplete="off" autocapitalize="none" spellcheck="false"
-         placeholder="ws://192.168.1.10:8000/abcd1234/ws">
-  <div id="tberr" class="err"></div>
-  <div class="row">
-    <label>Server<input type="text" id="tbbase" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.10:8000"></label>
-    <label>Device ID<input type="text" id="tbdev" autocomplete="off" spellcheck="false" placeholder="abcd1234"></label>
+<header class="page-header">
+  <div>
+    <p class="settings-eyebrow">Tronbyt firmware &middot; USB install</p>
+    <h1>Matrix Portal M4 installer</h1>
+    <p class="settings-page-copy">Installs this project's Tronbyt firmware on an Adafruit Matrix Portal M4 from the
+      browser. Connect the board with a USB data cable. No reset-button double-tap is needed when it runs Arduino
+      firmware, CircuitPython or this firmware. Desktop Chrome or Edge.</p>
+    <div class="header-meta">
+      <span class="settings-tag" id="version">Loading firmware&hellip;</span>
+      <a class="settings-caption" href="https://github.com/Danrarbc/tronbyt-matrixportal-m4">Source and documentation on GitHub</a>
+    </div>
   </div>
-  <label for="ssid">WiFi network name</label>
-  <input type="text" id="ssid" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32">
-  <label for="pass">WiFi password</label>
-  <input type="password" id="pass" autocomplete="off" maxlength="64">
-  <label class="cb"><input type="checkbox" id="open"> This network has no password</label>
-  <label for="apikey">Tronbyt API key (only if your server requires one)</label>
-  <input type="password" id="apikey" autocomplete="off" maxlength="128">
-</fieldset>
+  <button type="button" class="button small" id="theme" aria-pressed="false">Dark theme</button>
+</header>
 
-<label class="cb"><input type="checkbox" id="uselocal"> Use local files instead of the built-in firmware (testing)</label>
-<fieldset id="localfiles" hidden>
-  <legend>Local files</legend>
-  <label id="samdfilebox">Display firmware (tronbyt-m4-samd51-*.uf2) <input type="file" id="samdfile" accept=".uf2"></label>
-  <label id="espfilebox">ESP32 merged image for 0x0 (tronbyt-m4-esp32-*.bin) <input type="file" id="espfile" accept=".bin"></label>
-  <label id="appfilebox">ESP32 application for 0x10000 (tronbyt-m4-esp32-app-*.bin) <input type="file" id="appfile" accept=".bin"></label>
-</fieldset>
+<main class="settings-page">
 
-<button id="install">Install</button>
-<div id="pick" hidden>
-  <div id="picktext"></div>
-  <button id="pickbtn">Select port</button>
-</div>
+<section class="settings-card" aria-labelledby="h-what">
+  <div class="settings-card-header">
+    <h2 id="h-what">What to install</h2>
+    <p>The firmware is built into this page and checked (SHA-256) before anything is written.</p>
+  </div>
+  <div class="settings-field-list">
+    <div class="settings-field-row">
+      <div class="settings-field-label"><label for="mode">Install type</label></div>
+      <div class="settings-field-control">
+        <select id="mode" class="settings-input settings-input-wide">
+          <option value="full">First install / reinstall: display + ESP32 firmware</option>
+          <option value="esp-app">Update the ESP32 firmware, keep saved settings</option>
+          <option value="samd">Update the display firmware (SAMD51) only</option>
+          <option value="esp-full">Reinstall the ESP32 firmware only</option>
+        </select>
+        <p class="settings-help" id="modehelp"></p>
+      </div>
+    </div>
+    <div class="settings-field-row" id="replacebox" hidden>
+      <div class="settings-field-label">Saved settings</div>
+      <div class="settings-field-control">
+        <label class="check"><input type="checkbox" id="replace"> Replace the saved settings with the ones below</label>
+        <p class="settings-help">Off: the board keeps its WiFi and server settings. On: they are replaced by what is
+          filled in below; with everything empty they are erased and the board starts its setup network.</p>
+      </div>
+    </div>
+  </div>
+</section>
 
-<p><progress id="bar" value="0" max="1"></progress> <span id="barlabel" class="note"></span></p>
-<div id="log"></div>
+<section class="settings-card" id="settings" aria-labelledby="h-settings">
+  <div class="settings-card-header">
+    <h2 id="h-settings">Settings <span class="settings-tag">all optional</span></h2>
+    <p>You can leave everything here empty. The board then starts its own setup network
+      <strong>Tronbyt-M4-XXXX</strong> and the panel shows <strong>SETUP</strong>: join that network with your phone
+      and fill in WiFi and the Tronbyt URL there (on an iPhone the setup page opens by itself).</p>
+    <p>Fill in only the Tronbyt device URL, and the board asks only for WiFi, with the server already filled in.
+      Fill in WiFi too, and it starts straight into Tronbyt. Nothing typed here is stored or sent anywhere except to
+      the board.</p>
+  </div>
+  <div class="settings-field-list">
+    <div class="settings-field-row">
+      <div class="settings-field-label"><label for="tburl">Tronbyt device URL</label></div>
+      <div class="settings-field-control">
+        <input type="text" id="tburl" class="settings-input settings-input-wide settings-input-code" autocomplete="off"
+               autocapitalize="none" spellcheck="false" placeholder="ws://192.168.1.10:8000/abcd1234/ws"
+               aria-describedby="tburl-help tberr">
+        <p class="settings-help" id="tburl-help">As Tronbyt Manager shows it for the device (ending in <code>/ws</code> or
+          <code>/next</code>). Server and device ID below are read from it; correct them if needed.</p>
+        <p class="inline-error" id="tberr" role="alert"></p>
+      </div>
+    </div>
+    <div class="settings-field-row">
+      <div class="settings-field-label"><label for="tbbase">Server</label></div>
+      <div class="settings-field-control">
+        <input type="text" id="tbbase" class="settings-input settings-input-code" autocomplete="off" spellcheck="false"
+               placeholder="http://192.168.1.10:8000">
+      </div>
+    </div>
+    <div class="settings-field-row">
+      <div class="settings-field-label"><label for="tbdev">Device ID</label></div>
+      <div class="settings-field-control">
+        <input type="text" id="tbdev" class="settings-input settings-input-code" autocomplete="off" spellcheck="false"
+               placeholder="abcd1234">
+      </div>
+    </div>
+    <div class="settings-field-row">
+      <div class="settings-field-label"><label for="ssid">WiFi network</label></div>
+      <div class="settings-field-control">
+        <input type="text" id="ssid" class="settings-input" autocomplete="off" autocapitalize="none" spellcheck="false"
+               maxlength="32" aria-describedby="ssid-help">
+        <p class="settings-help" id="ssid-help">Leave empty to choose the network on the board's setup page instead.</p>
+      </div>
+    </div>
+    <div class="settings-field-row">
+      <div class="settings-field-label"><label for="pass">WiFi password</label></div>
+      <div class="settings-field-control">
+        <input type="password" id="pass" class="settings-input" autocomplete="off" maxlength="64">
+        <label class="check"><input type="checkbox" id="open"> This network has no password</label>
+      </div>
+    </div>
+    <div class="settings-field-row">
+      <div class="settings-field-label"><label for="apikey">API key</label></div>
+      <div class="settings-field-control">
+        <input type="password" id="apikey" class="settings-input settings-input-code" autocomplete="off" maxlength="128"
+               aria-describedby="apikey-help">
+        <p class="settings-help" id="apikey-help">Only if your Tronbyt server requires one.</p>
+      </div>
+    </div>
+  </div>
+</section>
 
-<p class="note">The browser asks for the serial port when you click Install, and may ask once more when the board
-restarts into its bootloader (a different USB device). The display firmware is written through the board's UF2
-bootloader (the bootloader itself is never touched); the ESP32 through the display firmware's built-in bridge
-with <a href="https://github.com/espressif/esptool-js">esptool-js</a>. Source and alternatives (Adafruit WebSerial
-ESPTool, PlatformIO): <a href="https://github.com/Danrarbc/tronbyt-matrixportal-m4">github.com/Danrarbc/tronbyt-matrixportal-m4</a>.</p>
+<section class="settings-card" aria-labelledby="h-install">
+  <div class="settings-card-header">
+    <h2 id="h-install">Install</h2>
+    <p>The browser asks for the serial port, and may ask once more when the board restarts into its bootloader
+      (a different USB device). Keep this page open until it says Done.</p>
+  </div>
+  <div class="notice" id="summarybox" aria-live="polite"><p id="summary"></p></div>
+  <div class="settings-actions">
+    <button type="button" class="button primary" id="install">Install</button>
+  </div>
+  <div class="notice warn" id="pick" hidden>
+    <p id="picktext"></p>
+    <div class="settings-actions"><button type="button" class="button" id="pickbtn">Select port</button></div>
+  </div>
+  <div class="progress-row">
+    <progress id="bar" value="0" max="1" aria-labelledby="barlabel"></progress>
+    <span id="barlabel" class="settings-caption"></span>
+  </div>
+  <div id="log" role="log" aria-live="polite" aria-label="Installer log"></div>
+</section>
+
+<section class="settings-card" aria-labelledby="h-local">
+  <div class="settings-card-header">
+    <h2 id="h-local">Local files</h2>
+    <p>For testing: use firmware files from your computer instead of the built-in ones. They are not checked.</p>
+  </div>
+  <label class="check"><input type="checkbox" id="uselocal"> Use local files instead of the built-in firmware</label>
+  <div class="settings-field-list" id="localfiles" hidden>
+    <div class="settings-field-row" id="samdfilebox">
+      <div class="settings-field-label"><label for="samdfile">Display firmware</label></div>
+      <div class="settings-field-control"><input type="file" id="samdfile" accept=".uf2">
+        <p class="settings-help"><code>tronbyt-m4-samd51-*.uf2</code></p></div>
+    </div>
+    <div class="settings-field-row" id="espfilebox">
+      <div class="settings-field-label"><label for="espfile">ESP32 merged image</label></div>
+      <div class="settings-field-control"><input type="file" id="espfile" accept=".bin">
+        <p class="settings-help"><code>tronbyt-m4-esp32-*.bin</code>, written at 0x0</p></div>
+    </div>
+    <div class="settings-field-row" id="appfilebox">
+      <div class="settings-field-label"><label for="appfile">ESP32 application</label></div>
+      <div class="settings-field-control"><input type="file" id="appfile" accept=".bin">
+        <p class="settings-help"><code>tronbyt-m4-esp32-app-*.bin</code>, written at 0x10000</p></div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<p class="footer">The display firmware is written through the board's UF2 bootloader (the bootloader itself is never
+  touched), the ESP32 through the display firmware's built-in bridge with
+  <a href="https://github.com/espressif/esptool-js">esptool-js</a> (Apache-2.0, included). Alternatives (Adafruit
+  WebSerial ESPTool, PlatformIO) and the source:
+  <a href="https://github.com/Danrarbc/tronbyt-matrixportal-m4">github.com/Danrarbc/tronbyt-matrixportal-m4</a>.
+  Not affiliated with Tronbyt or Adafruit.</p>
 
 <script type="module" src="./app.js"></script>
 </body>

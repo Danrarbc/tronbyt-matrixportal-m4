@@ -1,0 +1,230 @@
+/* Matrix Portal M4 installer. Local styles only (no web fonts, no CDN).
+   The look follows Tronbyt Manager's settings framework (tronbyt/server
+   DESIGN_SYSTEM.md, web/static/css/style.css and settings-framework.css):
+   same colour variables for the light and dark themes, card layout,
+   label/control field rows, pill buttons and focus ring. Written from
+   scratch for this page; no Tronbyt logo or branding. */
+
+:root {
+  color-scheme: light;
+  --font-sans: system-ui, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --page-bg: #f4f5f7;
+  --content-bg: #fbfbfc;
+  --page-text: #171717;
+  --muted-text: #5f656e; /* Tronbyt: #666c75; slightly darker for small text */
+  --header-text-color: #111827;
+  --surface-bg: #ffffff;
+  --surface-subtle: #f7f7f8;
+  --primary-color: #2563eb;
+  --link-color: #1f4fd1;
+  --flash-bg: #eff6ff;
+  --flash-border: #bfdbfe;
+  --flash-text: #1e3a8a;
+  --warn-bg: #fff7e6;
+  --warn-border: #f2d39b;
+  --warn-text: #7a4b00;
+  --input-bg: #ffffff;
+  --input-text: #111827;
+  --input-border: #8c929b; /* Tronbyt: #d7dbe1; darker for 3:1 non-text contrast */
+  --button-bg: #ffffff;
+  --button-text: #111827;
+  --button-primary-bg: #2f3742;
+  --button-primary-hover: #3a4350;
+  --button-primary-text: #ffffff;
+  --danger-text: #b3261e;
+  --enabled-text: #1f7a52;
+  --border-color: #e3e6ea;
+  --shadow-color: rgba(15, 23, 42, 0.06);
+  --log-bg: #15181c;
+  --log-text: #dfe4ea;
+  --radius-sm: 10px;
+  --radius-lg: 18px;
+}
+
+/* Dark theme: Tronbyt's [data-theme="dark"] values. Follows the system
+   setting unless the page's theme button chose one. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page-bg: #111315;
+    --content-bg: #17191c;
+    --page-text: #f5f7fa;
+    --muted-text: #a5adb8;
+    --header-text-color: #f5f7fa;
+    --surface-bg: #1c1f23;
+    --surface-subtle: #22262b;
+    --primary-color: #76a8ff;
+    --link-color: #8db5ff;
+    --flash-bg: rgba(118, 168, 255, 0.14);
+    --flash-border: rgba(118, 168, 255, 0.35);
+    --flash-text: #dce8ff;
+    --warn-bg: rgba(242, 180, 80, 0.12);
+    --warn-border: rgba(242, 180, 80, 0.4);
+    --warn-text: #f6d49a;
+    --input-bg: #15181c;
+    --input-text: #f5f7fa;
+    --input-border: #646b75; /* Tronbyt: #353b44 */
+    --button-bg: #20242a;
+    --button-text: #f5f7fa;
+    --button-primary-bg: #c8d0da;
+    --button-primary-hover: #d9e0ea;
+    --button-primary-text: #111315;
+    --danger-text: #ff8c86;
+    --enabled-text: #72c596;
+    --border-color: #2c3138;
+    --shadow-color: rgba(0, 0, 0, 0.22);
+    --log-bg: #0d0f11;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page-bg: #111315;
+  --content-bg: #17191c;
+  --page-text: #f5f7fa;
+  --muted-text: #a5adb8;
+  --header-text-color: #f5f7fa;
+  --surface-bg: #1c1f23;
+  --surface-subtle: #22262b;
+  --primary-color: #76a8ff;
+  --link-color: #8db5ff;
+  --flash-bg: rgba(118, 168, 255, 0.14);
+  --flash-border: rgba(118, 168, 255, 0.35);
+  --flash-text: #dce8ff;
+  --warn-bg: rgba(242, 180, 80, 0.12);
+  --warn-border: rgba(242, 180, 80, 0.4);
+  --warn-text: #f6d49a;
+  --input-bg: #15181c;
+  --input-text: #f5f7fa;
+  --input-border: #646b75; /* Tronbyt: #353b44 */
+  --button-bg: #20242a;
+  --button-text: #f5f7fa;
+  --button-primary-bg: #c8d0da;
+  --button-primary-hover: #d9e0ea;
+  --button-primary-text: #111315;
+  --danger-text: #ff8c86;
+  --enabled-text: #72c596;
+  --border-color: #2c3138;
+  --shadow-color: rgba(0, 0, 0, 0.22);
+  --log-bg: #0d0f11;
+}
+
+[hidden] { display: none !important; }
+* { box-sizing: border-box; }
+
+html {
+  font-family: var(--font-sans);
+  background: linear-gradient(180deg, var(--page-bg) 0%, var(--content-bg) 100%);
+  background-attachment: fixed;
+  color: var(--page-text);
+  min-height: 100%;
+}
+body { max-width: 880px; margin: 0 auto; padding: 1.25rem 1rem 3rem; line-height: 1.45; }
+a { color: var(--link-color); }
+a:focus-visible, button:focus-visible, select:focus, input:focus, summary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 35%, transparent);
+}
+code { font-family: var(--font-mono); font-size: 0.92em; }
+
+/* ---- page header ---- */
+.page-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin: 0.5rem 0 1.25rem; }
+.settings-eyebrow { margin: 0 0 6px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted-text); }
+h1 { margin: 0; font-size: clamp(1.6rem, 2.4vw, 2.1rem); line-height: 1.1; color: var(--header-text-color); }
+h2 { margin: 0; font-size: 1.1rem; line-height: 1.2; color: var(--header-text-color); }
+.settings-page-copy { margin: 8px 0 0; color: var(--muted-text); max-width: 68ch; }
+.header-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+
+/* ---- cards (settings-framework) ---- */
+.settings-page { display: flex; flex-direction: column; gap: 16px; }
+.settings-card {
+  border: 1px solid var(--border-color);
+  background: var(--surface-bg);
+  border-radius: 16px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 10px 30px var(--shadow-color);
+}
+.settings-card-header { display: flex; flex-direction: column; gap: 2px; }
+.settings-card-header p, .settings-help { margin: 6px 0 0; color: var(--muted-text); line-height: 1.45; max-width: 68ch; }
+.settings-help { font-size: 0.92rem; }
+.settings-field-list { display: flex; flex-direction: column; gap: 12px; }
+.settings-field-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 220px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding: 8px 0;
+}
+.settings-field-list > .settings-field-row + .settings-field-row {
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
+}
+.settings-field-label { font-weight: 600; padding-top: 10px; color: var(--page-text); }
+.settings-field-control { min-width: 0; }
+.settings-tag {
+  display: inline-flex; width: fit-content; padding: 2px 9px;
+  border: 1px solid var(--border-color); border-radius: 999px;
+  font-size: 0.8rem; color: var(--muted-text);
+}
+.settings-tag.ok { color: var(--enabled-text); border-color: color-mix(in srgb, var(--enabled-text) 45%, var(--border-color)); }
+.settings-caption { color: var(--muted-text); font-size: 0.92rem; }
+@media (max-width: 640px) {
+  .settings-field-row { grid-template-columns: 1fr; gap: 6px; }
+  .settings-field-label { padding-top: 0; }
+  .page-header { flex-direction: column; }
+}
+
+/* ---- inputs ---- */
+.settings-input, select.settings-input {
+  width: 100%;
+  max-width: 28rem;
+  padding: 0.65rem 0.8rem;
+  background: var(--input-bg);
+  color: var(--input-text);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+.settings-input-wide { max-width: 40rem; }
+.settings-input-code { font-family: var(--font-mono); font-size: 0.95em; }
+.settings-input:focus { border-color: color-mix(in srgb, var(--primary-color) 45%, var(--input-border)); }
+.check { display: flex; align-items: center; gap: 0.55rem; margin-top: 0.6rem; font-weight: 400; color: var(--page-text); }
+.check input { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--primary-color); }
+.inline-error { color: var(--danger-text); margin: 6px 0 0; font-size: 0.92rem; }
+.inline-error:empty { display: none; }
+input[type=file] { font: inherit; color: var(--page-text); max-width: 100%; }
+
+/* ---- buttons (Tronbyt pill buttons) ---- */
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem;
+  min-height: 2.5rem; padding: 0.62rem 1.1rem;
+  border-radius: 999px; border: 1px solid var(--input-border);
+  background: var(--button-bg); color: var(--button-text);
+  font: inherit; font-weight: 600; line-height: 1; cursor: pointer; text-decoration: none;
+}
+.button:hover { background: var(--surface-subtle); }
+.button.primary { background: var(--button-primary-bg); color: var(--button-primary-text); border-color: var(--button-primary-bg); }
+.button.primary:hover { background: var(--button-primary-hover); border-color: var(--button-primary-hover); }
+.button:disabled { opacity: 0.55; cursor: progress; }
+.button.small { min-height: 2rem; padding: 0.4rem 0.8rem; font-size: 0.9rem; }
+.settings-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding-top: 4px; }
+
+/* ---- notices, summary, progress, log ---- */
+.notice { border: 1px solid var(--flash-border); background: var(--flash-bg); color: var(--flash-text); border-radius: 12px; padding: 0.75rem 0.95rem; }
+.notice.warn { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-text); }
+.notice p { margin: 0; }
+.notice p + p { margin-top: 0.35rem; }
+#summary { font-weight: 600; }
+progress { width: 100%; height: 0.7rem; accent-color: var(--primary-color); }
+.progress-row { display: flex; flex-direction: column; gap: 4px; }
+#log {
+  font-family: var(--font-mono); font-size: 0.82rem;
+  background: var(--log-bg); color: var(--log-text);
+  height: 15em; overflow: auto; padding: 0.6rem 0.75rem;
+  border-radius: 12px; border: 1px solid var(--border-color); white-space: pre-wrap;
+}
+#log .ok { color: #7fdc9a; } #log .warn { color: #f3c969; } #log .err { color: #ff9a94; }
+details > summary { cursor: pointer; font-weight: 600; color: var(--page-text); }
+.footer { margin-top: 1.5rem; color: var(--muted-text); font-size: 0.9rem; }
