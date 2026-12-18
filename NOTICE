@@ -4,3 +4,11 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 This repository includes a vendored copy of libwebp in esp32/lib/libwebp,
 Copyright (c) 2010, Google Inc., distributed under its own BSD-style license
 and patent grant (esp32/lib/libwebp/COPYING and PATENTS).
+
+The web installer includes a vendored copy of esptool-js 0.6.0 in
+web/vendor/esptool-js-0.6.0 (bundle.js, from the npm package esptool-js@0.6.0,
+sha512 integrity verified against the npm registry), Copyright Espressif
+Systems, licensed under the Apache License, Version 2.0
+(web/vendor/esptool-js-0.6.0/LICENSE). The bundle contains pako 2.1.0
+(MIT AND Zlib licenses) and the helper libraries tslib (0BSD) and atob-lite
+(MIT) as built by esptool-js.

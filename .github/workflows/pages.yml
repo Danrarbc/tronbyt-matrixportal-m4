@@ -1,0 +1,81 @@
+# Publishes web/ (the browser installer) to GitHub Pages, with the firmware
+# images of one release built in, so the page can load them same-origin
+# (release asset downloads have no CORS headers).
+#
+# Repository settings needed: Settings > Pages > Source: "GitHub Actions".
+# The release named in web/release.json (or the workflow input) must exist
+# and carry the assets that scripts/build_release.py writes, including
+# SHA256SUMS.
+name: Installer on GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "scripts/pages_manifest.py"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build in (default: web/release.json)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick the release
+        id: release
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then tag="$(jq -r .tag web/release.json)"; fi
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9A-Za-z.+-]+$'; then
+            echo "bad tag: $tag" >&2; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble the site with the release's firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          mkdir site
+          cp -R web/. site/
+          rm -rf site/firmware
+          mkdir site/firmware
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir site/firmware \
+            --pattern 'tronbyt-m4-esp32-*.bin' --pattern 'tronbyt-m4-samd51-*.uf2' --pattern 'SHA256SUMS'
+          # Only the files the page uses; SHA256SUMS may list more.
+          (cd site/firmware && grep -E ' (tronbyt-m4-esp32-.*\.bin|tronbyt-m4-samd51-.*\.uf2)$' SHA256SUMS | sha256sum -c -)
+          python3 scripts/pages_manifest.py site/firmware "$TAG"
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

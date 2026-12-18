@@ -6,12 +6,17 @@
 <body>
 <h3>Installer unit tests (no hardware)</h3>
 <p>Serve the repository root (e.g. <code>python3 -m http.server</code> in firmware/dual-chip) and open
-<code>/web/tests.html</code>. The UF2 test also reads <code>/releases/&lt;version&gt;/</code> if it exists.</p>
+<code>/web/tests.html</code>. Tests on the real images use <code>web/firmware/</code> (Pages deploy, or staged
+locally) or <code>/releases/&lt;version&gt;/</code>, and are skipped if neither exists.</p>
 <div id="out"></div>
 <script type="module">
 import { crc16xmodem } from "./crc16.js";
 import { parseUf2, Uf2Error } from "./uf2.js";
 import { Samba, SambaError, APP_START, FLASH_SIZE } from "./samba.js";
+import { buildSettingsNvs, findPartition, nvsCrc32 } from "./nvs.js";
+import { parseTronbytUrl } from "./tronbyt-url.js";
+import { NVS_FIXTURES } from "./test-fixtures/nvs_fixtures.js";
+import { buildEspFiles } from "./plan.js";
 
 const out = document.getElementById("out");
 let failures = 0;
@@ -120,10 +125,24 @@ await test("UF2 round trip (synthetic) and guards", () => {
   return "1000 bytes, below-0x4000 refused";
 });
 
+// Firmware next to the page (Pages deploy or web/firmware staged locally),
+// else ../releases/<v>/ when the repository root is served.
+async function releaseFile(kind) {
+  try {
+    const m = await (await fetch("./firmware/manifest.json")).json();
+    const res = await fetch("./firmware/" + m.files[kind].name);
+    if (res.ok) return new Uint8Array(await res.arrayBuffer());
+  } catch {}
+  const names = { samd51: "tronbyt-m4-samd51-0.4.0.uf2", esp32: "tronbyt-m4-esp32-0.4.0.bin" };
+  const res = await fetch("../releases/0.4.0/" + names[kind]);
+  return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
+}
+
 await test("UF2 of the real release (if present)", async () => {
-  for (const v of ["0.4.0"]) {
-    const res = await fetch(`../releases/${v}/tronbyt-m4-samd51-${v}.uf2`);
-    if (!res.ok) return "skipped (no release files served)";
+  {
+    const bytes = await releaseFile("samd51");
+    if (!bytes) return "skipped (no release files served)";
+    const res = { arrayBuffer: async () => bytes.buffer };
     const r = parseUf2(new Uint8Array(await res.arrayBuffer()));
     const w = new DataView(r.data.buffer, r.data.byteOffset);
     const sp = w.getUint32(0, true), pc = w.getUint32(4, true);
@@ -177,6 +196,136 @@ await test("SAM-BA rejects a non-XYZ bootloader", async () => {
   mock.exec = (c) => { if (c === "V") mock.reply("v1.0 old\n\r"); };
   try { await new Samba(mock).connect(); } catch (e) { if (e instanceof SambaError) return "rejected"; throw e; }
   throw new Error("accepted");
+});
+
+await test("CRC-32 as zlib.crc32(data, 0xFFFFFFFF)", () => {
+  // Python: zlib.crc32(b"123456789", 0xFFFFFFFF) == 0xD202D277 (CRC-32 from a zero register)
+  const v = nvsCrc32(enc.encode("123456789"));
+  if (v !== 0xd202d277) throw new Error("got 0x" + v.toString(16));
+  return "0xD202D277";
+});
+
+for (const fx of NVS_FIXTURES) {
+  await test(`NVS image = nvs_partition_gen.py, case "${fx.name}"`, () => {
+    const page0 = Uint8Array.from(atob(fx.page0), (c) => c.charCodeAt(0));
+    const want = new Uint8Array(fx.size).fill(0xff);
+    want.set(page0, 0);
+    const got = buildSettingsNvs(fx.entries, fx.size);
+    if (got.length !== want.length) throw new Error(`length ${got.length} vs ${want.length}`);
+    for (let i = 0; i < want.length; i++) {
+      if (got[i] !== want[i]) throw new Error(`byte ${i} (0x${i.toString(16)}): 0x${got[i].toString(16)} vs 0x${want[i].toString(16)}`);
+    }
+    return `${fx.size} bytes identical`;
+  });
+}
+
+await test("NVS builder rejects over-long values", () => {
+  for (const [k, n] of [["ssid", 33], ["pass", 65], ["url", 129], ["dev", 65], ["key", 129]]) {
+    let threw = false;
+    try { buildSettingsNvs({ [k]: "x".repeat(n) }); } catch { threw = true; }
+    if (!threw) throw new Error(`${k} of ${n} bytes accepted`);
+  }
+  return "limits enforced";
+});
+
+await test("Tronbyt URL parser = settingsParseTronbytUrl (same cases as the C test)", () => {
+  const cases = [
+    ["ws://192.168.1.10:8000/abcd1234/ws", "http://192.168.1.10:8000", "abcd1234"],
+    ["wss://tronbyt.example.com/abcd1234/ws", "https://tronbyt.example.com", "abcd1234"],
+    ["http://host:8000/abcd1234/next", "http://host:8000", "abcd1234"],
+    ["http://host:8000/prefix/abcd1234/next/", "http://host:8000/prefix", "abcd1234"],
+    ["  HTTP://host:8000/abcd1234/next?x=1#f  ", "http://host:8000", "abcd1234"],
+    ["192.168.1.10:8000/abcd1234/next", "http://192.168.1.10:8000", "abcd1234"],
+    ["http://host:8000", "http://host:8000", ""],
+    ["http://host:8000/", "http://host:8000", ""],
+    ["http://host:8000/tronbyt", "http://host:8000/tronbyt", ""],
+    ["http://host:8000/ws", null], ["ftp://host/abc/ws", null], ["", null],
+    ["http:///abc/ws", null], ["http://host/ab cd/ws", null], ["http://user@host/abc/ws", null],
+  ];
+  for (const [input, base, dev] of cases) {
+    let r = null;
+    try { r = parseTronbytUrl(input); } catch {}
+    if (base === null ? r !== null : !(r && r.base === base && r.device === dev)) {
+      throw new Error(`${JSON.stringify(input)} -> ${JSON.stringify(r)}`);
+    }
+  }
+  return `${cases.length} cases`;
+});
+
+await test("Hand-off fragment decoding", () => {
+  const link = "#url=" + encodeURIComponent("ws://192.168.1.10:8000/abcd1234/ws") + "&pass=secret";
+  const p = new URLSearchParams(link.slice(1));
+  const r = parseTronbytUrl(p.get("url"));
+  if (r.base !== "http://192.168.1.10:8000" || r.device !== "abcd1234") throw new Error(JSON.stringify(r));
+  return "url decoded (other keys are ignored by the page)";
+});
+
+await test("Merged release image: nvs partition and empty NVS area", async () => {
+  const merged = await releaseFile("esp32");
+  if (!merged) return "skipped (no release files served)";
+  const nvs = findPartition(merged.subarray(0x8000, 0x8c00), "nvs");
+  if (!nvs || nvs.offset !== 0x9000 || nvs.size !== 0x5000) throw new Error(JSON.stringify(nvs));
+  const area = merged.subarray(nvs.offset, nvs.offset + nvs.size);
+  if (!area.every((b) => b === 0xff)) throw new Error("NVS area of the merged image is not 0xFF");
+  if (merged[0x1000] !== 0xe9 || merged[0x10000] !== 0xe9) throw new Error("image magic missing");
+  return "nvs at 0x9000, 0x5000 bytes, erased in the image";
+});
+
+await test("Write plan per mode (merged release image if present, else synthetic)", async () => {
+  let merged = await releaseFile("esp32");
+  let source = "release image";
+  if (!merged) {
+    // Synthetic merged image: partition table with nvs at 0x9000/0x5000.
+    merged = new Uint8Array(0x20000).fill(0xff);
+    merged[0x1000] = 0xe9; merged[0x10000] = 0xe9;
+    const e = new Uint8Array(32).fill(0); const v = new DataView(e.buffer);
+    e[0] = 0xaa; e[1] = 0x50; e[2] = 1; e[3] = 2; v.setUint32(4, 0x9000, true); v.setUint32(8, 0x5000, true);
+    e.set(enc.encode("nvs"), 12); merged.set(e, 0x8000);
+    source = "synthetic image";
+  }
+  const app = new Uint8Array(1000).fill(0x11); app[0] = 0xe9;
+  const settings = { ssid: "ExampleNet", pass: "correct horse battery staple", url: "http://h:8000", dev: "abcd1234" };
+  const nvs = buildSettingsNvs(settings, 0x5000);
+  const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+  // 1. full install, no settings: merged image unchanged, NVS stays erased.
+  let r = buildEspFiles({ mode: "full", settings: null, merged });
+  if (r.fileArray.length !== 1 || r.fileArray[0].address !== 0 || r.fileArray[0].data !== merged) throw new Error("full/no settings");
+  // 2. full install with settings: NVS area replaced, everything else identical.
+  r = buildEspFiles({ mode: "full", settings, merged });
+  const d = r.fileArray[0].data;
+  if (r.fileArray.length !== 1 || d === merged || d.length !== merged.length) throw new Error("full/settings shape");
+  if (!eq(d.subarray(0x9000, 0xe000), nvs)) throw new Error("NVS area not the settings image");
+  if (!eq(d.subarray(0, 0x9000), merged.subarray(0, 0x9000)) || !eq(d.subarray(0xe000), merged.subarray(0xe000))) {
+    throw new Error("bytes outside NVS changed");
+  }
+  if (!merged.subarray(0x9000, 0xe000).every((b) => b === 0xff)) throw new Error("source image was modified");
+  // 3. app-only update: NVS untouched.
+  r = buildEspFiles({ mode: "esp-app", settings, replace: false, app });
+  if (r.fileArray.length !== 1 || r.fileArray[0].address !== 0x10000) throw new Error("app/keep");
+  // 4. app-only with replace: settings at 0x9000 before the app.
+  r = buildEspFiles({ mode: "esp-app", settings, replace: true, app, manifest: { nvs: { offset: 0x9000, size: 0x5000 } } });
+  if (r.fileArray.length !== 2 || r.fileArray[0].address !== 0x9000 || !eq(r.fileArray[0].data, nvs) || r.fileArray[1].address !== 0x10000) {
+    throw new Error("app/replace");
+  }
+  // 5. app-only, replace with nothing filled in: erased NVS.
+  r = buildEspFiles({ mode: "esp-app", settings: null, replace: true, app });
+  if (!r.fileArray[0].data.every((b) => b === 0xff) || r.fileArray[0].data.length !== 0x5000) throw new Error("app/erase");
+  // 6. display only: nothing for the ESP32.
+  if (buildEspFiles({ mode: "samd" }).fileArray !== null) throw new Error("samd");
+  return `6 cases on the ${source}`;
+});
+
+await test("Built-in firmware matches its manifest (SHA-256 in the browser)", async () => {
+  let m;
+  try { m = await (await fetch("./firmware/manifest.json")).json(); } catch { return "skipped (no ./firmware/manifest.json)"; }
+  for (const [kind, f] of Object.entries(m.files)) {
+    const bytes = new Uint8Array(await (await fetch("./firmware/" + f.name)).arrayBuffer());
+    const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const sum = [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
+    if (sum !== f.sha256 || bytes.length !== f.size) throw new Error(`${kind}: ${sum}`);
+  }
+  return `${Object.keys(m.files).length} files, ${m.tag}`;
 });
 
 const s = document.createElement("h3");

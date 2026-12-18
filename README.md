@@ -50,18 +50,125 @@ restore it.
 | `esp32/src/settings.cpp` | WiFi / Tronbyt settings in NVS, Tronbyt URL parsing |
 | `esp32/src/portal.cpp` | WiFi setup mode: access point, captive DNS, settings form |
 | `scripts/build_release.py` | Builds credential-free release images and checks them |
-| `web/` | Prototype browser installer (no double-tap); `web/tests.html` runs its unit tests |
+| `web/` | Web installer (GitHub Pages); `web/tests.html` runs its unit tests |
+| `web/vendor/esptool-js-0.6.0/` | Vendored esptool-js (Apache-2.0), see `NOTICE` |
+| `scripts/pages_manifest.py` | Verifies release images and writes the installer's `firmware/manifest.json` |
+| `scripts/make_nvs_fixtures.py` | Regenerates the NVS test fixtures with ESP-IDF's `nvs_partition_gen.py` |
+| `.github/workflows/pages.yml` | Publishes the installer with one release's firmware to GitHub Pages |
 | `esp32/lib/libwebp/` | Vendored libwebp 1.5.0, decoder + demux only (see `README.vendored.md`) |
 | `esp32/scripts/merge_bin.py` | Post-build step that writes a single image to flash at offset 0 |
 | `samd51/` | PlatformIO project for the SAMD51; two environments (below) |
 | `samd51/src/main/` | Display firmware (`env:matrixportal`, the default), with a built-in ESP32 flashing bridge |
 | `samd51/src/passthrough/` | Standalone USB ⇄ ESP32 UART bridge, fallback for flashing (`env:esp32_passthrough`) |
 
-## Installing (browser, no tools)
+## Installing: the web installer (recommended)
 
-Release images contain no WiFi password, server address or API key. The
-board asks for them on first boot through its own setup network (next
-section).
+Open **<https://danrarbc.github.io/tronbyt-matrixportal-m4/>** in desktop
+Chrome or Edge, connect the Matrix Portal M4 with a USB data cable, and click
+**Install**. No reset-button double-tap is needed if the board runs Arduino
+firmware, CircuitPython or this firmware.
+
+The page contains the firmware of one release (it shows the version) and
+checks each image's SHA-256 in the browser before writing anything. It
+installs both chips in one go:
+
+1. Display firmware (SAMD51): the page opens the board's port at 1200 baud,
+   which restarts it into its UF2 bootloader (the same trick PlatformIO
+   uses), and writes the firmware through the bootloader's serial protocol,
+   as bossac does: from 0x4000 on, verified with CRC-16 per 4 KB, never
+   touching the bootloader below 0x4000. Chrome may ask once more for the
+   port, because the bootloader is a different USB device. If the board does
+   not restart into the bootloader, double-tap reset and pick the bootloader
+   port when asked.
+2. ESP32 firmware: through the display firmware's built-in bridge, with
+   esptool-js (included in the page).
+3. The board restarts by itself, joins WiFi and shows Tronbyt content, or
+   shows SETUP if it has no WiFi settings yet (see "Setup portal").
+
+**What to install** (selector at the top):
+
+| Choice | Writes |
+|---|---|
+| First install / reinstall | display firmware + ESP32 merged image at 0x0; replaces the saved settings with the ones on the page (or none) |
+| Update the ESP32 firmware, keep saved settings | ESP32 application at 0x10000 only; the saved settings are not touched unless "Replace the saved settings" is ticked |
+| Update the display firmware only | SAMD51 only |
+| Reinstall the ESP32 firmware only | ESP32 merged image at 0x0 (needs this display firmware already running) |
+
+**Settings on the page (optional).** The page can write the board's
+settings together with the firmware, so the setup portal is only needed for
+what is left empty:
+
+- **Tronbyt device URL** as Tronbyt Manager shows it (`ws://host:8000/<id>/ws`
+  or `http://host:8000/<id>/next`); the page shows the server and device ID
+  it reads from it, which can be corrected. Parsed exactly like the setup
+  portal parses it.
+- **WiFi network name and password** (or "no password"), and an optional
+  **API key**. These are typed into the page only, kept in memory, never
+  logged or stored, and sent only to the board.
+
+They are written as an ESP-IDF NVS partition image (namespace `tbm4`, the
+same keys the portal saves: `ssid`, `pass`, `url`, `dev`, `key`, only the
+ones filled in) into the nvs partition (0x9000, 0x5000 bytes, read from the
+image's own partition table). For a first install it is placed into the
+merged image's NVS area, which the image otherwise leaves erased, so there
+is one write. With nothing filled in, no settings are written and the board
+starts the setup portal exactly as before. With only the device URL filled
+in, the board starts the portal for WiFi with the server already filled in.
+The generator is checked byte for byte against ESP-IDF's
+`nvs_partition_gen.py` in `web/tests.html`.
+
+**Link from Tronbyt Manager (hand-off).** The page takes the device URL
+from the link's fragment, so a link can open it pre-filled:
+
+```
+https://danrarbc.github.io/tronbyt-matrixportal-m4/#url=<device URL, percent-encoded>
+```
+
+for example
+`https://danrarbc.github.io/tronbyt-matrixportal-m4/#url=ws%3A%2F%2F192.168.1.10%3A8000%2Fabcd1234%2Fws`.
+Only `url` is accepted (anything else in the fragment is ignored with a
+note); the fragment is never sent to GitHub's servers. Never put a WiFi
+password or API key into a link.
+
+**Testing the page locally.** It needs `http://localhost` or https. Copy a
+release's files into `web/firmware/` and write its manifest (`web/firmware/`
+is gitignored):
+
+```bash
+mkdir -p web/firmware && cp releases/0.4.0/tronbyt-m4-* releases/0.4.0/SHA256SUMS web/firmware/
+```
+
+```bash
+python3 scripts/pages_manifest.py web/firmware v0.4.0-local
+```
+
+```bash
+python3 -m http.server 8000
+```
+
+Then open `http://localhost:8000/web/` (and `/web/tests.html` for the unit
+tests). Without `web/firmware/` the page offers "Use local files" only.
+
+**Hosting (maintainers).** `.github/workflows/pages.yml` publishes `web/`
+to GitHub Pages with the firmware of the release named in
+`web/release.json` (or the workflow's `tag` input). It downloads that
+release's `tronbyt-m4-esp32-*.bin`, `tronbyt-m4-samd51-*.uf2` and
+`SHA256SUMS`, verifies them with `sha256sum -c`, and writes
+`firmware/manifest.json` (tag, version, file hashes, nvs location)
+with `scripts/pages_manifest.py`. The images are served from the same site
+because release downloads cannot be fetched by a web page (no CORS). It
+runs on pushes to `main` that touch `web/` and by hand (Actions > Installer
+on GitHub Pages > Run workflow). Repository settings: Settings > Pages >
+Source **GitHub Actions**; the `github-pages` environment must allow the
+branch the workflow runs from (by default `main`). The release must have
+the assets `scripts/build_release.py` writes.
+
+## Installing with Adafruit WebSerial ESPTool (alternative)
+
+Without the web installer: copy the display firmware UF2 by hand and flash
+the ESP32 with Adafruit's browser tool. Release images contain no WiFi
+password, server address or API key; the board asks for them on first boot
+through its setup portal.
 
 You need a desktop Chrome or Edge (Web Serial), a USB data cable, and the
 release files:
@@ -96,31 +203,6 @@ restore it.
 3. **Done.** When programming has finished, click Disconnect (or just wait
    30 s). The board resets both chips by itself and shows **SETUP** with the
    name of its setup network. Continue with "Setup portal".
-
-### Prototype: web installer without any button
-
-`web/index.html` does the whole install from one page, with no double-tap
-when the board runs Arduino firmware, CircuitPython or this firmware. **Not
-yet tested on hardware.**
-
-1. It opens the board's port at 1200 baud and drops DTR, which resets an
-   Adafruit SAMD board into its UF2 bootloader (what PlatformIO's upload
-   does).
-2. It writes the display firmware UF2's contents through the bootloader's
-   serial (SAM-BA) protocol, as bossac does: erase from 0x4000, 4 KB chunks
-   through RAM at 0x20005000, CRC-16 verify of every chunk, then reset. It
-   refuses any address below 0x4000, so the bootloader cannot be touched.
-3. It flashes the ESP32 with esptool-js 0.6.0 (loaded from unpkg) through
-   the display firmware's built-in bridge, at 0x0 or 0x10000.
-
-Chrome asks for the serial port at the start, and may ask once more for
-the bootloader port (a different USB device; filtered to the Matrix Portal's
-bootloader). If the board ignores the 1200-baud touch, double-tap reset and
-pick the bootloader port when asked. It needs desktop Chrome or Edge, over
-https or `http://localhost`: for example run `python3 -m http.server` in
-this folder and open `http://localhost:8000/web/`. `web/tests.html` runs the
-offline tests (CRC, UF2 parsing incl. the real release file, and the SAM-BA
-client against a mock of the bootloader).
 
 ### Upgrading the ESP32 (no buttons)
 
@@ -1033,11 +1115,14 @@ Not yet run on hardware (0.4.0, built only):
   NO ESP32 screen with stock NINA.
 - PlatformIO upload (1200-baud touch) after this change; the code path is
   the USB core's and was not changed.
-- The prototype web installer (`web/`) on a real board: the 1200-baud touch
-  from Chrome, the SAM-BA writes and verify against the real bootloader
-  (only tested against a mock written from the bootloader's source), the
-  port re-selection, and esptool-js through the bridge. Its offline tests
-  pass in Chrome.
+- The web installer's basic path (stock NINA board to 0.4.0, then the setup
+  portal) worked on hardware with the 7da39a7 version. Not yet on
+  hardware: the hosted version with built-in images, settings written as
+  NVS (a board that boots straight into WiFi, and URL-only settings that
+  open the portal pre-filled), the app-only update with and without
+  "Replace the saved settings", the `#url=` hand-off, and the Pages
+  workflow itself. The NVS images match `nvs_partition_gen.py` byte for
+  byte, and the offline tests pass in Chrome.
 
 - The setup portal: first boot without settings, the form on iOS/Android
   captive-portal browsers, saving, the 3-minute join rule with background

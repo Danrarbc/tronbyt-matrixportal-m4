@@ -11,3 +11,6 @@ releases/
 *.uf2
 
 .DS_Store
+
+# Firmware staged locally for testing the web installer
+web/firmware/
