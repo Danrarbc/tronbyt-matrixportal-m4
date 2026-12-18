@@ -3,8 +3,9 @@
 > **Status: working, under test.** 0.3.1 ran a 24-hour unattended soak
 > against a stock Tronbyt server with no resets, freezes or memory leak (see
 > "Test status"). 0.4.0 adds a WiFi setup portal, so release images carry no
-> WiFi or Tronbyt credentials and install from a browser; 0.4.0 itself has
-> not been run on hardware yet.
+> WiFi or Tronbyt credentials and install from a browser; it has been
+> installed from stock NINA and run through the portal and its failure
+> paths on hardware.
 
 The Matrix Portal M4 has two processors:
 
@@ -1105,39 +1106,49 @@ interrupt is not flagged IRAM (`bus.intr_flags = 0` in
 `esp32/src/link_slave.cpp`), and the SAMD51 transfers byte by byte instead of
 with DMA (`samd51/src/main/link_master.cpp`).
 
-Not yet run on hardware (0.4.0, built only):
+**0.4.0 on hardware** (2026-12-18), installed from stock NINA with the
+browser installer (commit 7da39a7):
 
-- The built-in ESP32 bridge in the display firmware: SYNC detection from
-  WebSerial ESPTool (with and without "No reset") and from esptool, the
-  switch timing against esptool-js's ~3.5 s of SYNC retries, flashing the
-  merged image and the app-only image through it, the three exit rules
-  (whether Chrome's Disconnect actually drops DTR is unknown), and the
-  NO ESP32 screen with stock NINA.
-- PlatformIO upload (1200-baud touch) after this change; the code path is
-  the USB core's and was not changed.
-- The web installer's basic path (stock NINA board to 0.4.0, then the setup
-  portal) worked on hardware with the 7da39a7 version. Not yet on
-  hardware: the hosted version with built-in images, settings written as
-  NVS (a board that boots straight into WiFi, and URL-only settings that
-  open the portal pre-filled), the app-only update with and without
-  "Replace the saved settings", the `#url=` hand-off, and the Pages
-  workflow itself. The NVS images match `nvs_partition_gen.py` byte for
-  byte, and the offline tests pass in Chrome.
+- First install from NINA through the installer: display firmware via the
+  1200-baud touch and the bootloader, ESP32 through the built-in bridge,
+  then the setup portal. Chrome's Disconnect drops DTR, so the board left
+  bridge mode through the 1 s "port closed" rule and restarted at once.
+- Setup portal: on iOS the captive-portal page opened by itself when
+  joining `Tronbyt-M4-XXXX`; saving restarted into normal mode.
+- Failure paths: a wrong WiFi password led to setup mode with **NO WIFI**;
+  re-entering setup with the button; a Tronbyt server restart was followed
+  by a WebSocket reconnect; after unplugging, the saved settings were
+  still there.
+- An ESP32 application update at 0x10000 with no buttons (built-in
+  bridge), keeping the saved settings.
+- PlatformIO upload to the SAMD51 through the 1200-baud touch.
+- Known cosmetic issue: the SAMD51 counts `link_errors` while the ESP32
+  restarts on purpose (8 after a portal save in this test), so that
+  counter is not zero after setup.
 
-- The setup portal: first boot without settings, the form on iOS/Android
-  captive-portal browsers, saving, the 3-minute join rule with background
-  retries, the UP/DOWN button request and the SETUP panel screen.
-- The out-of-memory retry and the `last_oom` snapshot.
-- The browser install path (WebSerial ESPTool with "No reset", UF2 copies)
-  and the app-only upgrade at 0x10000.
+Not yet run on hardware (0.4.0):
+
+- The hosted installer with built-in images (SHA-256 checks), settings
+  written as NVS (a board that boots straight into WiFi, and URL-only
+  settings that open the portal pre-filled), "Replace the saved settings"
+  on an app-only update, the `#url=` hand-off, and the Pages workflow. The
+  NVS images match `nvs_partition_gen.py` byte for byte and the offline
+  tests pass in Chrome.
+- The setup portal on Android, and rejoining the saved network from setup
+  mode by the once-a-minute background retry (after a router outage).
+- The built-in bridge's idle exits (10 s / 30 s), esptool on the command
+  line through it, WebSerial ESPTool without "No reset", and the
+  **NO ESP32** screen.
+- The out-of-memory retry and the `last_oom` snapshot (no out-of-memory
+  event has happened yet).
 
 Not yet exercised on purpose:
 
 - Recovery paths: `ESP32_RESETN` recovery, the `NVIC_SystemReset`
   escalation, the WiFi-down restart and the 120 s READY-but-not-pulled
   discard.
-- Server restart / WiFi drop reconnects over WebSocket, pushed `immediate`
-  images, and `wss://`.
+- WiFi drop reconnects over WebSocket (a server restart was tested with
+  0.4.0), pushed `immediate` images, and `wss://`.
 - Rollback to NINA by flashing `NINA_ADAFRUIT-esp32-*.bin` at offset 0.
 
 ## License
