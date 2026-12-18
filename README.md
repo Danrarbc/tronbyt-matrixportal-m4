@@ -50,6 +50,7 @@ restore it.
 | `esp32/src/settings.cpp` | WiFi / Tronbyt settings in NVS, Tronbyt URL parsing |
 | `esp32/src/portal.cpp` | WiFi setup mode: access point, captive DNS, settings form |
 | `scripts/build_release.py` | Builds credential-free release images and checks them |
+| `web/` | Prototype browser installer (no double-tap); `web/tests.html` runs its unit tests |
 | `esp32/lib/libwebp/` | Vendored libwebp 1.5.0, decoder + demux only (see `README.vendored.md`) |
 | `esp32/scripts/merge_bin.py` | Post-build step that writes a single image to flash at offset 0 |
 | `samd51/` | PlatformIO project for the SAMD51; two environments (below) |
@@ -95,6 +96,31 @@ restore it.
 3. **Done.** When programming has finished, click Disconnect (or just wait
    30 s). The board resets both chips by itself and shows **SETUP** with the
    name of its setup network. Continue with "Setup portal".
+
+### Prototype: web installer without any button
+
+`web/index.html` does the whole install from one page, with no double-tap
+when the board runs Arduino firmware, CircuitPython or this firmware. **Not
+yet tested on hardware.**
+
+1. It opens the board's port at 1200 baud and drops DTR, which resets an
+   Adafruit SAMD board into its UF2 bootloader (what PlatformIO's upload
+   does).
+2. It writes the display firmware UF2's contents through the bootloader's
+   serial (SAM-BA) protocol, as bossac does: erase from 0x4000, 4 KB chunks
+   through RAM at 0x20005000, CRC-16 verify of every chunk, then reset. It
+   refuses any address below 0x4000, so the bootloader cannot be touched.
+3. It flashes the ESP32 with esptool-js 0.6.0 (loaded from unpkg) through
+   the display firmware's built-in bridge, at 0x0 or 0x10000.
+
+Chrome asks for the serial port at the start, and may ask once more for
+the bootloader port (a different USB device; filtered to the Matrix Portal's
+bootloader). If the board ignores the 1200-baud touch, double-tap reset and
+pick the bootloader port when asked. It needs desktop Chrome or Edge, over
+https or `http://localhost`: for example run `python3 -m http.server` in
+this folder and open `http://localhost:8000/web/`. `web/tests.html` runs the
+offline tests (CRC, UF2 parsing incl. the real release file, and the SAM-BA
+client against a mock of the bootloader).
 
 ### Upgrading the ESP32 (no buttons)
 
@@ -1007,6 +1033,11 @@ Not yet run on hardware (0.4.0, built only):
   NO ESP32 screen with stock NINA.
 - PlatformIO upload (1200-baud touch) after this change; the code path is
   the USB core's and was not changed.
+- The prototype web installer (`web/`) on a real board: the 1200-baud touch
+  from Chrome, the SAM-BA writes and verify against the real bootloader
+  (only tested against a mock written from the bootloader's source), the
+  port re-selection, and esptool-js through the bridge. Its offline tests
+  pass in Chrome.
 
 - The setup portal: first boot without settings, the form on iOS/Android
   captive-portal browsers, saving, the 3-minute join rule with background

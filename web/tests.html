@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>installer unit tests</title>
+<style>body{font-family:ui-monospace,Menlo,monospace;font-size:13px}.pass{color:#080}.fail{color:#c00;font-weight:bold}</style>
+</head>
+<body>
+<h3>Installer unit tests (no hardware)</h3>
+<p>Serve the repository root (e.g. <code>python3 -m http.server</code> in firmware/dual-chip) and open
+<code>/web/tests.html</code>. The UF2 test also reads <code>/releases/&lt;version&gt;/</code> if it exists.</p>
+<div id="out"></div>
+<script type="module">
+import { crc16xmodem } from "./crc16.js";
+import { parseUf2, Uf2Error } from "./uf2.js";
+import { Samba, SambaError, APP_START, FLASH_SIZE } from "./samba.js";
+
+const out = document.getElementById("out");
+let failures = 0;
+function report(name, ok, detail = "") {
+  const d = document.createElement("div");
+  d.className = ok ? "pass" : "fail";
+  d.textContent = `${ok ? "PASS" : "FAIL"} ${name}${detail ? " - " + detail : ""}`;
+  out.appendChild(d);
+  if (!ok) failures++;
+}
+async function test(name, fn) {
+  try { const d = await fn(); report(name, true, d || ""); }
+  catch (e) { report(name, false, e && e.message ? e.message : String(e)); }
+}
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+// ---- mock of the uf2-samdx1 SAM-BA monitor (binary mode) -------------------
+// Models: no reply to N; V with trailing NUL; S reads exactly <size> bytes
+// (and flags header+payload in one transfer, the bootloader's bug); X erases
+// 8 KB blocks from addr to the end; Y programs with flash semantics (1->0
+// only, no erase); Z = CRC-16/XMODEM; W to AIRCR = reset.
+class MockBootloader {
+  constructor() {
+    this.flash = new Uint8Array(FLASH_SIZE);
+    for (let i = 0; i < this.flash.length; i++) this.flash[i] = (i * 7) & 0xff; // "old" contents
+    this.ram = new Map();
+    this.out = [];
+    this.cmd = "";
+    this.sPending = 0; this.sAddr = 0; this.sBuf = [];
+    this.src = 0; this.reset = false; this.errors = []; this.lowestErase = Infinity;
+  }
+  reply(s) { this.out.push(...enc.encode(s)); }
+  async write(data) {
+    let i = 0;
+    if (this.sPending) {
+      for (; i < data.length && this.sPending; i++, this.sPending--) this.sBuf.push(data[i]);
+      if (!this.sPending) this.ram.set(this.sAddr, Uint8Array.from(this.sBuf));
+      if (i < data.length) this.errors.push("extra bytes after S payload");
+      return;
+    }
+    for (; i < data.length; i++) {
+      const c = String.fromCharCode(data[i]);
+      if (c !== "#") { this.cmd += c; continue; }
+      const rest = data.length - i - 1;
+      this.exec(this.cmd, rest);
+      this.cmd = "";
+      if (this.sPending && rest > 0) { this.errors.push("S header and payload in one transfer"); return; }
+    }
+  }
+  exec(c) {
+    const op = c[0], args = c.slice(1).split(",").map((h) => parseInt(h, 16));
+    switch (op) {
+      case "N": break;
+      case "V": this.reply("v1.1 [Arduino:XYZ] Dec 18 2026 12:00:00\n\r\0"); break;
+      case "S": this.sAddr = args[0]; this.sPending = args[1]; this.sBuf = []; break;
+      case "X": {
+        const a = args[0] & ~0x1fff; this.lowestErase = Math.min(this.lowestErase, a);
+        this.flash.fill(0xff, a); this.reply("X\n\r"); break;
+      }
+      case "Y":
+        if (args[1] === 0) { this.src = args[0]; }
+        else {
+          const buf = this.ram.get(this.src);
+          if (!buf || buf.length < args[1]) this.errors.push("Y without enough RAM data");
+          for (let k = 0; k < args[1]; k++) this.flash[args[0] + k] &= buf[k];
+        }
+        this.reply("Y\n\r"); break;
+      case "Z": {
+        const crc = crc16xmodem(this.flash.subarray(args[0], args[0] + args[1]));
+        this.reply("Z" + crc.toString(16).toUpperCase().padStart(8, "0") + "#\n\r"); break;
+      }
+      case "W": if (args[0] === 0xe000ed0c && args[1] === 0x05fa0004) this.reset = true; break;
+      default: this.errors.push("unknown command " + c);
+    }
+  }
+  async read(max, timeout) {
+    if (!this.out.length) { await new Promise((r) => setTimeout(r, Math.min(timeout, 5))); return new Uint8Array(0); }
+    return Uint8Array.from(this.out.splice(0, Math.min(max, 64)));
+  }
+}
+
+await test("CRC-16/XMODEM check value", () => {
+  const v = crc16xmodem(enc.encode("123456789"));
+  if (v !== 0x31c3) throw new Error("got 0x" + v.toString(16));
+  return "0x31C3";
+});
+
+await test("UF2 round trip (synthetic) and guards", () => {
+  const data = new Uint8Array(1000).map((_, i) => (i * 13) & 0xff);
+  const blocks = [];
+  const n = Math.ceil(data.length / 256);
+  for (let b = 0; b < n; b++) {
+    const blk = new Uint8Array(512); const v = new DataView(blk.buffer);
+    const chunk = data.subarray(b * 256, b * 256 + 256);
+    [0x0a324655, 0x9e5d5157, 0x2000, 0x4000 + b * 256, 256, b, n, 0x55114460].forEach((w, k) => v.setUint32(k * 4, w, true));
+    blk.set(chunk, 32); v.setUint32(508, 0x0ab16f30, true); blocks.push(blk);
+  }
+  const all = new Uint8Array(blocks.length * 512); blocks.forEach((b, k) => all.set(b, k * 512));
+  const r = parseUf2(all);
+  if (r.base !== 0x4000 || r.data.length !== 1024) throw new Error(`base ${r.base} len ${r.data.length}`);
+  for (let k = 0; k < data.length; k++) if (r.data[k] !== data[k]) throw new Error("data mismatch at " + k);
+  // bootloader region must be refused
+  const low = all.slice(); new DataView(low.buffer).setUint32(12, 0x0, true);
+  let refused = false; try { parseUf2(low); } catch (e) { refused = e instanceof Uf2Error; }
+  if (!refused) throw new Error("UF2 below 0x4000 was accepted");
+  return "1000 bytes, below-0x4000 refused";
+});
+
+await test("UF2 of the real release (if present)", async () => {
+  for (const v of ["0.4.0"]) {
+    const res = await fetch(`../releases/${v}/tronbyt-m4-samd51-${v}.uf2`);
+    if (!res.ok) return "skipped (no release files served)";
+    const r = parseUf2(new Uint8Array(await res.arrayBuffer()));
+    const w = new DataView(r.data.buffer, r.data.byteOffset);
+    const sp = w.getUint32(0, true), pc = w.getUint32(4, true);
+    if (r.base !== 0x4000) throw new Error("base 0x" + r.base.toString(16));
+    if (sp < 0x20000000 || sp > 0x20030000) throw new Error("initial SP 0x" + sp.toString(16));
+    if (!(pc & 1) || pc < 0x4000 || pc > 0x4000 + r.data.length) throw new Error("reset vector 0x" + pc.toString(16));
+    return `${r.data.length} bytes at 0x4000, SP 0x${sp.toString(16)}, reset 0x${pc.toString(16)}`;
+  }
+});
+
+await test("SAM-BA flash + verify against the mock bootloader", async () => {
+  const mock = new MockBootloader();
+  const sam = new Samba(mock);
+  await sam.connect();
+  const image = new Uint8Array(70000).map((_, i) => (i * 31 + 7) & 0xff);
+  const phases = new Set();
+  await sam.flash(0x4000, image, (d, t, p) => phases.add(p));
+  await sam.reset();
+  if (mock.errors.length) throw new Error(mock.errors.join("; "));
+  for (let i = 0; i < image.length; i++) if (mock.flash[0x4000 + i] !== image[i]) throw new Error("flash mismatch at " + i);
+  for (let i = image.length; i < Math.ceil(image.length / 512) * 512; i++) if (mock.flash[0x4000 + i] !== 0xff) throw new Error("pad mismatch");
+  for (let i = 0; i < 0x4000; i++) if (mock.flash[i] !== ((i * 7) & 0xff)) throw new Error("bootloader region changed at " + i);
+  if (mock.lowestErase < 0x4000) throw new Error("erased below 0x4000");
+  if (!mock.reset) throw new Error("no reset");
+  return `phases ${[...phases].join("/")}, bootloader untouched, reset sent`;
+});
+
+await test("SAM-BA refuses the bootloader region", async () => {
+  const sam = new Samba(new MockBootloader());
+  for (const a of [0x0, 0x2000, 0x3e00]) {
+    let refused = false;
+    try { await sam.flash(a, new Uint8Array(16)); } catch (e) { refused = e instanceof SambaError; }
+    if (!refused) throw new Error("accepted 0x" + a.toString(16));
+  }
+  return "0x0, 0x2000, 0x3e00 refused";
+});
+
+await test("SAM-BA detects a verify mismatch", async () => {
+  const mock = new MockBootloader();
+  const orig = mock.exec.bind(mock);
+  mock.exec = (c) => { if (c[0] === "Y" && !c.endsWith(",0")) { orig(c); mock.flash[0x4000 + 5] ^= 0x01; return; } orig(c); };
+  const sam = new Samba(mock);
+  await sam.connect();
+  try { await sam.flash(0x4000, new Uint8Array(4096).fill(0x55)); }
+  catch (e) { if (e instanceof SambaError && /verify failed/.test(e.message)) return "caught"; throw e; }
+  throw new Error("mismatch not detected");
+});
+
+await test("SAM-BA rejects a non-XYZ bootloader", async () => {
+  const mock = new MockBootloader();
+  mock.exec = (c) => { if (c === "V") mock.reply("v1.0 old\n\r"); };
+  try { await new Samba(mock).connect(); } catch (e) { if (e instanceof SambaError) return "rejected"; throw e; }
+  throw new Error("accepted");
+});
+
+const s = document.createElement("h3");
+s.id = "summary";
+s.textContent = failures ? `${failures} FAILED` : "ALL PASSED";
+s.className = failures ? "fail" : "pass";
+out.appendChild(s);
+</script>
+</body>
+</html>
