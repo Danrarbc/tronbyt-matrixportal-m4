@@ -64,3 +64,22 @@
 #define SETUP_INFO_REFRESH_MS 5000UL
 // Setup screen scroll step.
 #define SETUP_SCROLL_MS 40UL
+
+// ---- Built-in ESP32 bridge (esptool / WebSerial ESPTool over this USB port) ----
+// The display firmware switches into a USB <-> ESP32 UART bridge when the
+// host sends an esptool SYNC frame (see main.cpp, "bridge mode"). It leaves
+// bridge mode, resetting both chips, when:
+//  - no byte in either direction for BRIDGE_IDLE_NO_ESP_MS and the ESP32 ROM
+//    loader never answered (false start, or the tool gave up), or
+//  - no byte in either direction for BRIDGE_IDLE_MS after it did answer
+//    (long enough for a 4 MB chip erase, which is silent), or
+//  - the host closed the port: DTR was high with the last host bytes and has
+//    been low for BRIDGE_DTR_LOW_MS with no traffic meanwhile.
+#define BRIDGE_IDLE_NO_ESP_MS 10000UL
+#define BRIDGE_IDLE_MS 30000UL
+#define BRIDGE_DTR_LOW_MS 1000UL
+
+// An ESP32 that has never answered the link since boot (stock NINA, or no
+// firmware): reset it only this often and never escalate to a board reset,
+// so a first install through the built-in bridge is never interrupted.
+#define ESP_RESET_NO_FW_INTERVAL_MS 120000UL

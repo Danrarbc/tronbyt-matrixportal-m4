@@ -11,8 +11,9 @@ compiled in:
                                                            (first install; erases saved settings)
   releases/<version>/tronbyt-m4-esp32-app-<version>.bin    ESP32 application only, write at 0x10000
                                                            (upgrade from 0.3.x+; keeps saved settings)
-  releases/<version>/tronbyt-m4-samd51-<version>.uf2       SAMD51 display firmware (drag onto MATRIXBOOT)
-  releases/<version>/tronbyt-m4-passthrough-<version>.uf2  SAMD51 USB <-> ESP32 bridge for flashing
+  releases/<version>/tronbyt-m4-samd51-<version>.uf2       SAMD51 display firmware with the built-in
+                                                           ESP32 bridge (drag onto MATRIXBOOT)
+  releases/<version>/tronbyt-m4-passthrough-<version>.uf2  standalone USB <-> ESP32 bridge (fallback)
   releases/<version>/SHA256SUMS
 
 UF2: family 0x55114460 (SAMD51), base address 0x4000 (after the UF2

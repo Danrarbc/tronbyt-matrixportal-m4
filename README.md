@@ -53,8 +53,8 @@ restore it.
 | `esp32/lib/libwebp/` | Vendored libwebp 1.5.0, decoder + demux only (see `README.vendored.md`) |
 | `esp32/scripts/merge_bin.py` | Post-build step that writes a single image to flash at offset 0 |
 | `samd51/` | PlatformIO project for the SAMD51; two environments (below) |
-| `samd51/src/main/` | Display firmware (`env:matrixportal`, the default) |
-| `samd51/src/passthrough/` | USB ⇄ ESP32 UART bridge for flashing (`env:esp32_passthrough`) |
+| `samd51/src/main/` | Display firmware (`env:matrixportal`, the default), with a built-in ESP32 flashing bridge |
+| `samd51/src/passthrough/` | Standalone USB ⇄ ESP32 UART bridge, fallback for flashing (`env:esp32_passthrough`) |
 
 ## Installing (browser, no tools)
 
@@ -67,42 +67,103 @@ release files:
 
 | File | What |
 |---|---|
-| `tronbyt-m4-passthrough-<version>.uf2` | SAMD51 USB ⇄ ESP32 bridge, used only while flashing the ESP32 |
-| `tronbyt-m4-esp32-<version>.bin` | ESP32 firmware, merged image for offset 0 |
+| `tronbyt-m4-samd51-<version>.uf2` | SAMD51 display firmware, with the ESP32 flashing bridge built in |
+| `tronbyt-m4-esp32-<version>.bin` | ESP32 firmware, merged image for offset 0 (first install; erases saved settings) |
 | `tronbyt-m4-esp32-app-<version>.bin` | ESP32 application only, for offset 0x10000 (upgrades, keeps settings) |
-| `tronbyt-m4-samd51-<version>.uf2` | SAMD51 display firmware |
-| `SHA256SUMS` | checksums |
+| `tronbyt-m4-passthrough-<version>.uf2` | standalone USB ⇄ ESP32 bridge, only a fallback (see below) |
+| `SHA256SUMS` | checksums (`shasum -a 256 -c SHA256SUMS`) |
 
 Flashing the ESP32 replaces Adafruit's NINA firmware; see "Rolling back" to
 restore it.
 
-1. **Bridge onto the SAMD51.** Double-tap the Matrix Portal's reset button.
-   A drive called `MATRIXBOOT` appears. Copy
-   `tronbyt-m4-passthrough-<version>.uf2` onto it. (Adafruit's own Matrix
-   Portal M4 passthrough UF2 from its "upgrade the AirLift firmware" guide
-   does the same job.) The board restarts as a bridge and puts the ESP32
-   into its serial bootloader.
+### First install (one double-tap)
+
+1. **Display firmware.** Double-tap the Matrix Portal's reset button. A
+   drive called `MATRIXBOOT` appears. Copy
+   `tronbyt-m4-samd51-<version>.uf2` onto it. The board restarts, runs its
+   red/green/blue self-test and, after about 10 s, shows **NO ESP32** with
+   a scrolling hint: the ESP32 still runs Adafruit's NINA firmware, which
+   does not speak this firmware's link. That is expected.
 2. **ESP32 firmware.** Open
    <https://adafruit.github.io/Adafruit_WebSerial_ESPTool/>. Choose
-   **115200** baud and the **No reset** option (the bridge has already put
-   the ESP32 in its bootloader and cannot toggle its pins), click Connect
-   and pick the Matrix Portal's serial port. Program
-   `tronbyt-m4-esp32-<version>.bin` at offset **0x0**. If it does not sync,
-   press reset once (the bridge restarts and re-enters the ESP32 bootloader)
-   and connect again.
-3. **Display firmware.** Double-tap reset again and copy
-   `tronbyt-m4-samd51-<version>.uf2` onto `MATRIXBOOT`.
-4. The panel runs its red/green/blue self-test, then shows **SETUP** and the
-   name of the board's setup network. Continue with "Setup portal".
+   **115200** baud and tick **"No reset for Passthrough updates"**. Click
+   Connect and pick the Matrix Portal's serial port. The display firmware
+   sees the tool's first SYNC packets, switches into its built-in bridge
+   (the panel shows **ESP32 UPDATE**) and puts the ESP32 into its serial
+   loader; the tool connects within a second or two. Program
+   `tronbyt-m4-esp32-<version>.bin` at offset **0x0**.
+3. **Done.** When programming has finished, click Disconnect (or just wait
+   30 s). The board resets both chips by itself and shows **SETUP** with the
+   name of its setup network. Continue with "Setup portal".
 
-**Upgrading later.** The merged image also overwrites the settings area
-(NVS), so after flashing it the board starts the setup portal again. To keep
-the saved settings, program `tronbyt-m4-esp32-app-<version>.bin` at offset
-**0x10000** instead. That works only if the board already runs this
-firmware (0.3.x or later, same partition table); from NINA use the merged
-image.
+### Upgrading the ESP32 (no buttons)
 
-To check the files: `shasum -a 256 -c SHA256SUMS`.
+Same as step 2 above, with the board running normally: connect with
+WebSerial ESPTool (115200, "No reset for Passthrough updates") and program
+
+- `tronbyt-m4-esp32-app-<version>.bin` at **0x10000** to keep the saved
+  WiFi and Tronbyt settings (requires this firmware's partition table, i.e.
+  0.3.x or later already on the ESP32), or
+- `tronbyt-m4-esp32-<version>.bin` at **0x0** for a clean install; it also
+  overwrites the settings area (NVS), so the setup portal starts again.
+
+Disconnect (or wait 30 s) and the board restarts into normal mode.
+
+### Upgrading the display firmware (SAMD51)
+
+Either double-tap reset and copy the new `tronbyt-m4-samd51-<version>.uf2`
+onto `MATRIXBOOT`, or `pio run -d samd51 -e matrixportal -t upload`
+(PlatformIO's 1200-baud touch puts the board into its bootloader; no button
+needed).
+
+### Fallback: the standalone bridge
+
+If the board runs something else that cannot act as a bridge, or the
+built-in bridge does not connect: double-tap reset and copy
+`tronbyt-m4-passthrough-<version>.uf2` onto `MATRIXBOOT` (Adafruit's own
+Matrix Portal M4 passthrough UF2 does the same), flash the ESP32 as in step
+2 (if it does not sync, press reset once and connect again), then
+double-tap again and copy the display firmware UF2.
+
+### How the built-in bridge works
+
+- **Entering.** While the display firmware runs (normal operation, setup
+  mode, or with no ESP32 firmware), it watches the bytes the computer sends
+  on USB for the start of the ESP32 ROM loader's SYNC packet
+  (`C0 00 08 24 00 00 00 00 00 07 07 12 20`), which esptool and
+  WebSerial ESPTool send repeatedly while connecting (esptool-js: up to
+  7 × 5 SYNCs of ~100 ms, about 3.5 s). On a match it stops the SPI link,
+  holds the ESP32's GPIO0 low, pulses its reset and then copies bytes
+  between USB and the ESP32's UART, following the baud rate the computer
+  sets, like the standalone bridge. The switch takes ~0.2 s, so the
+  tool's later SYNCs get through.
+- **Leaving.** Both chips are reset (ESP32 into its application, then the
+  SAMD51) when:
+  - nothing has passed in either direction for 10 s and the ESP32 loader
+    never answered (a false start, or the tool gave up), or
+  - nothing has passed for 30 s after it did answer (a full chip erase is
+    silent for several seconds, so this is longer), or
+  - the computer closed the port: DTR was high when the computer last sent
+    data, and has been low for 1 s with no traffic.
+  Pressing reset also leaves bridge mode at once.
+- **While bridging** the SPI link, the status polls, the ESP32-reset
+  escalation and the 60 s display watchdog are paused; the hardware
+  watchdog is still fed. The panel shows ESP32 / UPDATE and the kilobytes
+  sent so far.
+- **What does not trigger it.** The ESP32's `[esp]` log goes from the
+  board to the computer and is not looked at. A serial monitor typing text
+  cannot produce the pattern (`0xC0` is not valid UTF-8 and `0x00` cannot
+  be typed). The 1200-baud touch is handled by the USB core, not by data
+  bytes, so PlatformIO uploads work as before. But any tool that probes
+  serial ports for an ESP chip (for example `esptool` run without
+  `--port`, or an IDE's board auto-detection that syncs with ESP chips)
+  will find this board's ESP32 and could flash it: keep the board unplugged,
+  or name the port explicitly, when working on other ESP devices.
+- **Without "No reset".** If the box is not ticked, the tool toggles DTR and
+  RTS before each attempt. That does nothing to this board (the ESP32's
+  pins are not wired to USB), the SYNCs still switch it into the bridge,
+  and only the "port closed" exit is not used (the idle exits are). "No
+  reset" is still the documented setting.
 
 ## Setup portal
 
@@ -242,7 +303,7 @@ Build results at the time of writing (0.4.0; 0.3.1 in brackets):
 |---|---|---|
 | ESP32, WebSocket (`airlift`) | 54,816 B static (54,592) | 1.31 MB of the 3 MB app partition (1.25 MB) |
 | ESP32, polling (`airlift_poll`) | 54,104 B static (53,888) | 1.26 MB (1.21 MB) |
-| SAMD51 | 111,748 B of 192 KB static, including the 96 KB frame cache (111,696) | 34 KB (32 KB) |
+| SAMD51 (with the built-in bridge) | 112,120 B of 192 KB static, including the 96 KB frame cache (111,696) | 46 KB (32 KB) |
 | Passthrough bridge | 3,432 B | 12 KB |
 
 The +224 B on the ESP32 are the out-of-memory snapshot and counters
@@ -256,9 +317,14 @@ The ESP32 has no USB port of its own. Its UART0 is wired to the SAMD51's
 `Serial2`, and the SAMD51 controls its `EN` and `GPIO0` pins. To flash the
 ESP32, the SAMD51 first runs a bridge sketch.
 
-### 1. Put the passthrough bridge on the SAMD51
+### 1. Put a bridge on the SAMD51
 
-Use either method:
+With the display firmware on the SAMD51 there is nothing to do: esptool's
+SYNC switches it into its built-in bridge (see "How the built-in bridge
+works"). Use `--before no-reset --after no-reset` as below; when esptool
+exits and closes the port, the board restarts both chips.
+
+Otherwise use the standalone bridge, by either method:
 
 - `pio run -d samd51 -e esp32_passthrough -t upload`
 - Double-tap reset, then copy the passthrough UF2 onto `MATRIXBOOT` (from a
@@ -367,8 +433,11 @@ are prefixed `[esp] `.
 ## What you should see
 
 1. Red, green and blue self-test.
-2. **SETUP** with the setup network's name, if the board has no WiFi
-   settings yet (or could not join), see "Setup portal".
+2. **NO ESP32** with a scrolling hint, if the ESP32 has not answered since
+   boot (still NINA, or no firmware): flash the ESP32 (see "Installing").
+   **SETUP** with the setup network's name, if the board has no WiFi
+   settings yet (or could not join), see "Setup portal". **ESP32 UPDATE**
+   while the built-in bridge is flashing the ESP32.
 3. A status screen until the first image arrives. It is a rectangle outline
    with a moving dot:
    - **dim red**: no valid answer from the ESP32
@@ -599,13 +668,19 @@ CircuitPython's `adafruit_esp32spi` work again.
 2. Download the matching `NINA_ADAFRUIT-esp32-<version>.bin` from
    <https://github.com/adafruit/nina-fw/releases>. The latest at the time of
    writing is 3.4.0. That file is also a merged image for offset 0.
-3. Put the passthrough bridge on the SAMD51 (step 1 above), then run:
+3. With this display firmware still on the SAMD51, use its built-in
+   bridge: in WebSerial ESPTool (115200, "No reset for Passthrough
+   updates") program `NINA_ADAFRUIT-esp32-<version>.bin` at 0x0, or run:
 
    ```bash
    esptool --port /dev/cu.usbmodemXXXX --baud 115200 --before no-reset --after no-reset write-flash 0 NINA_ADAFRUIT-esp32-<version>.bin
    ```
 
-4. Flash your usual SAMD51 sketch or CircuitPython back onto the board.
+   After the board restarts, the panel shows NO ESP32 (NINA does not speak
+   this firmware's link); that is expected. If the display firmware is no
+   longer on the board, use the standalone bridge (step 1 above).
+4. Double-tap reset and flash your usual SAMD51 sketch or CircuitPython
+   back onto the board.
 
 Writing at offset 0 replaces the bootloader, the partition table and the app,
 so nothing of this firmware remains. The merged image also overwrites the
@@ -923,6 +998,15 @@ interrupt is not flagged IRAM (`bus.intr_flags = 0` in
 with DMA (`samd51/src/main/link_master.cpp`).
 
 Not yet run on hardware (0.4.0, built only):
+
+- The built-in ESP32 bridge in the display firmware: SYNC detection from
+  WebSerial ESPTool (with and without "No reset") and from esptool, the
+  switch timing against esptool-js's ~3.5 s of SYNC retries, flashing the
+  merged image and the app-only image through it, the three exit rules
+  (whether Chrome's Disconnect actually drops DTR is unknown), and the
+  NO ESP32 screen with stock NINA.
+- PlatformIO upload (1200-baud touch) after this change; the code path is
+  the USB core's and was not changed.
 
 - The setup portal: first boot without settings, the form on iOS/Android
   captive-portal browsers, saving, the 3-minute join rule with background

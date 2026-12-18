@@ -13,6 +13,11 @@
  * Setup mode (ESP32 0.4.0+): while the ESP32 reports TL_WIFI_SETUP the panel
  * shows "SETUP" and the access point to join instead of content. Holding the
  * UP or DOWN button while the board starts asks the ESP32 for setup mode.
+ *
+ * Bridge mode (0.4.0): an esptool SYNC frame arriving on USB switches this
+ * firmware into a USB <-> ESP32 UART bridge with the ESP32 in its ROM
+ * loader, so the ESP32 can be flashed (WebSerial ESPTool, esptool) without
+ * the separate passthrough sketch. See runBridge().
  */
 
 #include <Adafruit_GFX.h>
@@ -58,6 +63,7 @@ static uint8_t linkFailStreak = 0;
 static uint32_t lastEspResetMs = 0;
 static uint8_t espResetsWithoutSuccess = 0;
 static uint32_t pendingReleaseId = 0;
+static bool espEverAnswered = false;  // a valid TL_STATUS since boot
 
 // ---- setup mode ----
 static bool setupRequestPending = false;  // button held at boot, not yet acknowledged
@@ -134,9 +140,172 @@ static void pumpEspLog() {
   }
 }
 
+// ---- bridge mode -----------------------------------------------------------
+// esptool and WebSerial ESPTool (esptool-js) open with the ROM loader's SYNC
+// command, SLIP-framed: C0 | 00 08 24 00 | 00 00 00 00 | 07 07 12 20 55 x 32 | C0,
+// and repeat it (esptool-js: 7 attempts x 5 SYNCs, ~100 ms each). We match
+// the first 13 bytes. 0xC0 alone is invalid UTF-8 and 0x00 cannot be typed,
+// so a serial monitor sending text never matches. Only USB input from the
+// host is watched; the ESP32's log goes the other way (Serial2 -> USB).
+static const uint8_t kEspSync[] = {0xC0, 0x00, 0x08, 0x24, 0x00, 0x00, 0x00,
+                                   0x00, 0x00, 0x07, 0x07, 0x12, 0x20};
+static uint8_t syncMatched = 0;
+
+[[noreturn]] static void runBridge();
+
+static void watchHostInput() {
+  int budget = 128;
+  while (budget-- > 0 && Serial.available() > 0) {
+    int c = Serial.read();
+    if (c < 0) break;
+    if ((uint8_t)c == kEspSync[syncMatched]) {
+      if (++syncMatched == sizeof(kEspSync)) runBridge();
+    } else {
+      syncMatched = ((uint8_t)c == kEspSync[0]) ? 1 : 0;
+    }
+  }
+}
+
+static void drawBridgeScreen(uint32_t kbToEsp, bool espAnswered) {
+  matrix->fillScreen(0);
+  matrix->setTextWrap(false);
+  matrix->setTextSize(1);
+  matrix->setTextColor(matrix->color565(160, 90, 0));
+  matrix->setCursor((PANEL_WIDTH - 5 * 6 + 1) / 2, 1);
+  matrix->print("ESP32");
+  matrix->setCursor((PANEL_WIDTH - 6 * 6 + 1) / 2, 12);
+  matrix->print("UPDATE");
+  char line[12];
+  if (espAnswered) {
+    utoa((unsigned)kbToEsp, line, 10);
+    strcat(line, " KB");
+  } else {
+    strcpy(line, "WAIT");
+  }
+  matrix->setTextColor(matrix->color565(0, 50, 70));
+  matrix->setCursor((PANEL_WIDTH - (int)strlen(line) * 6 + 1) / 2, 24);
+  matrix->print(line);
+  matrix->show();
+}
+
+static void bridgeWait(uint32_t ms) {
+  uint32_t t0 = millis();
+  while (millis() - t0 < ms) {
+    hwWatchdogFeed();
+    while (Serial.available() > 0) Serial.read();    // rest of the SYNC that got us here
+    while (Serial2.available() > 0) Serial2.read();  // ESP32 app log / ROM banner
+    delay(1);
+  }
+}
+
+// Never returns: ends with both chips reset (exit rules in config.h). The
+// SPI link, the status polls, the ESP32-reset escalation and the 60 s
+// progress watchdog do not run here; the hardware watchdog is fed.
+static void runBridge() {
+  SPIWIFI.end();
+  pinMode(SPIWIFI_SS, OUTPUT);
+  digitalWrite(SPIWIFI_SS, HIGH);
+  drawBridgeScreen(0, false);
+
+  // ESP32 into its ROM serial loader (same as samd51/src/passthrough).
+  pinMode(ESP32_GPIO0, OUTPUT);
+  digitalWrite(ESP32_GPIO0, LOW);
+  digitalWrite(ESP32_RESETN, LOW);
+  bridgeWait(100);
+  digitalWrite(ESP32_RESETN, HIGH);
+  bridgeWait(100);
+  pinMode(ESP32_GPIO0, INPUT);  // the strap is only sampled at reset
+
+  uint32_t baud = Serial.baud() ? Serial.baud() : 115200;
+  Serial2.end();
+  Serial2.begin(baud);
+
+  uint32_t now = millis();
+  uint32_t lastTrafficMs = now;
+  uint32_t lastHostMs = now;
+  uint32_t dtrLowSinceMs = 0;
+  uint32_t lastDrawMs = now;
+  uint32_t toEsp = 0;
+  bool espAnswered = false;   // a SLIP frame (0xC0) came back from the ESP32
+  bool dtrAtLastHost = false;
+  uint8_t buf[256];
+
+  for (;;) {
+    hwWatchdogFeed();
+    now = millis();
+
+    uint32_t b = Serial.baud();
+    if (b != 0 && b != baud) {
+      baud = b;
+      Serial2.end();
+      Serial2.begin(baud);
+    }
+
+    int n = Serial.available();
+    if (n > 0) {
+      if (n > (int)sizeof(buf)) n = sizeof(buf);
+      n = Serial.readBytes((char *)buf, n);
+      if (n > 0) {
+        Serial2.write(buf, n);
+        toEsp += (uint32_t)n;
+        lastTrafficMs = lastHostMs = now;
+        dtrAtLastHost = Serial.dtr();
+      }
+    }
+    n = Serial2.available();
+    if (n > 0) {
+      if (n > (int)sizeof(buf)) n = sizeof(buf);
+      n = Serial2.readBytes((char *)buf, n);
+      if (n > 0) {
+        Serial.write(buf, n);
+        lastTrafficMs = now;
+        if (!espAnswered && memchr(buf, 0xC0, (size_t)n)) espAnswered = true;
+      }
+    }
+
+    bool dtr = Serial.dtr();
+    if (dtr) {
+      dtrLowSinceMs = 0;
+    } else if (dtrLowSinceMs == 0) {
+      dtrLowSinceMs = now ? now : 1;
+    }
+
+    const char *why = nullptr;
+    uint32_t idle = now - lastTrafficMs;
+    if (!espAnswered && idle > BRIDGE_IDLE_NO_ESP_MS) {
+      why = "no answer from the ESP32 loader";
+    } else if (idle > BRIDGE_IDLE_MS) {
+      why = "idle";
+    } else if (dtrAtLastHost && dtrLowSinceMs != 0 && now - dtrLowSinceMs > BRIDGE_DTR_LOW_MS &&
+               idle > BRIDGE_DTR_LOW_MS) {
+      why = "port closed";
+    }
+    if (why) {
+      // Boot both chips fresh: ESP32 into its application, then the SAMD51.
+      pinMode(ESP32_GPIO0, OUTPUT);
+      digitalWrite(ESP32_GPIO0, HIGH);
+      digitalWrite(ESP32_RESETN, LOW);
+      delay(20);
+      digitalWrite(ESP32_RESETN, HIGH);
+      Serial.print("\r\nBridge mode ended (");
+      Serial.print(why);
+      Serial.println("); restarting.");
+      Serial.flush();
+      delay(50);
+      NVIC_SystemReset();
+    }
+
+    if (now - lastDrawMs > 500) {  // ~1-2 ms; Serial2 holds well over that at 115200
+      lastDrawMs = now;
+      drawBridgeScreen(toEsp / 1024u, espAnswered);
+    }
+  }
+}
+
 void linkIdleHook() {
   hwWatchdogFeed();
   pumpEspLog();
+  watchHostInput();
 }
 
 static void checkWatchdog() {
@@ -191,7 +360,33 @@ static void showCachedFrame(uint16_t index) {
 // Shown only when nothing is cached. Dim blue: ESP32 up, waiting for WiFi or
 // the first image. Dim red: no answer from the ESP32. A moving dot proves
 // the SAMD51 itself is alive.
+static bool espFirmwareMissing() {
+  return !espEverAnswered && millis() > ESP_BOOT_TIMEOUT_MS + 2000;
+}
+
 static void showStatusScreen() {
+  if (espFirmwareMissing()) {
+    // Never a valid answer since boot: stock NINA, no firmware, or a dead
+    // ESP32. Say so, and how to fix it.
+    static const char kHint[] =
+        "ESP32 firmware missing or not responding - flash it with WebSerial ESPTool "
+        "(115200, No reset) at 0x0";
+    const uint32_t now = millis();
+    matrix->fillScreen(0);
+    matrix->setTextWrap(false);
+    matrix->setTextSize(1);
+    matrix->setTextColor(matrix->color565(120, 0, 0));
+    matrix->setCursor((PANEL_WIDTH - 8 * 6 + 1) / 2, 1);
+    matrix->print("NO ESP32");
+    const int32_t span = (int32_t)(sizeof(kHint) - 1) * 6 + PANEL_WIDTH;
+    matrix->setTextColor(matrix->color565(110, 110, 110));
+    matrix->setCursor(PANEL_WIDTH - (int32_t)((now / SETUP_SCROLL_MS) % span), 14);
+    matrix->print(kHint);
+    matrix->show();
+    lastPanelUpdateMs = now;
+    lastProgressMs = now;
+    return;
+  }
   uint16_t color;
   if (!espStatusValid || linkFailStreak > 0) {
     color = matrix->color565(60, 0, 0);
@@ -289,8 +484,12 @@ static void noteLinkFailure(LinkResult r) {
 static void maybeResetEsp32() {
   if (linkFailStreak < LINK_FAILS_BEFORE_ESP_RESET) return;
   uint32_t now = millis();
-  if (lastEspResetMs != 0 && now - lastEspResetMs < ESP_RESET_MIN_INTERVAL_MS) return;
-  if (espResetsWithoutSuccess >= ESP_RESETS_BEFORE_BOARD_RESET) {
+  // Never answered since boot (no/foreign ESP32 firmware): slow resets, no
+  // board reset, so nothing disturbs a first install through the bridge.
+  const uint32_t interval =
+      espEverAnswered ? ESP_RESET_MIN_INTERVAL_MS : ESP_RESET_NO_FW_INTERVAL_MS;
+  if (lastEspResetMs != 0 && now - lastEspResetMs < interval) return;
+  if (espEverAnswered && espResetsWithoutSuccess >= ESP_RESETS_BEFORE_BOARD_RESET) {
     boardReset("ESP32 unresponsive after repeated resets");
   }
   Serial.print("ESP32 not answering (");
@@ -344,6 +543,7 @@ static bool pollStatus() {
   }
   espStatus = s;
   espStatusValid = true;
+  espEverAnswered = true;
   return true;
 }
 
@@ -549,6 +749,7 @@ void setup() {
 void loop() {
   checkWatchdog();
   pumpEspLog();
+  watchHostInput();
   if (!espInSetup()) advancePlayback();
 
   uint32_t now = millis();
@@ -607,7 +808,7 @@ void loop() {
   // Nothing to play (boot, or a failed download overwrote the cache): after
   // a grace period, show the status screen, refreshed 4x a second.
   if (!cacheValid && now - noContentSinceMs > STATUS_SCREEN_AFTER_MS &&
-      now - lastPanelUpdateMs > 250) {
+      now - lastPanelUpdateMs > (espFirmwareMissing() ? SETUP_SCROLL_MS : 250)) {
     showStatusScreen();
   }
   delay(1);

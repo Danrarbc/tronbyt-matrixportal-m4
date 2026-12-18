@@ -49,7 +49,11 @@ it.
   EN low for 20 ms to reset the ESP32 into its application.
 - The UART carries the ESP32's log at 115200 baud. The SAMD51 copies it to
   USB serial with an `[esp] ` prefix. It is also the path used to flash the
-  ESP32 (see README).
+  ESP32: since 0.4.0 the display firmware switches into a USB ⇄ UART bridge
+  (GPIO0 low, EN pulsed, link stopped) when the host sends an esptool SYNC
+  frame, and resets both chips when the host goes quiet or closes the port
+  (README, "How the built-in bridge works"). The link is not used in that
+  mode.
 
 ## Transactions
 
@@ -309,7 +313,8 @@ frame, and after 5 s it shows the status screen until the next image arrives.
 | CRC/framing error | `tl_parse` | retry the command (×3) |
 | ESP32 silent | READY not high within 50 ms | counted as a link failure |
 | 12 failed status polls in a row (~5–7 s) | SAMD51 | pulse `ESP32_RESETN`, at most once per 30 s |
-| 5 ESP32 resets with no success in between | SAMD51 | `NVIC_SystemReset()` |
+| 5 ESP32 resets with no success in between | SAMD51 | `NVIC_SystemReset()`, only if the ESP32 has answered at least once since boot (0.4.0) |
+| ESP32 never answered since boot (no or foreign firmware, e.g. NINA) | SAMD51 (0.4.0) | reset it at most every 120 s, never reset the board; panel shows NO ESP32 |
 | SAMD51 hang anywhere | hardware WDT (~16 s) | chip reset |
 | Main loop alive but no panel update for 60 s | software watchdog | `NVIC_SystemReset()` |
 | WiFi down for 5 min (after it had joined) | ESP32 | `ESP.restart()` |
