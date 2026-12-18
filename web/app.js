@@ -401,13 +401,22 @@ function updateModeUi() {
   summarize();
 }
 
-function setTheme(dark) {
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
-  $("theme").textContent = dark ? "Light theme" : "Dark theme";
-  $("theme").setAttribute("aria-pressed", String(dark));
+// Theme: the CSS follows the system by itself (dark unless the system asks
+// for light). The button overrides it for this visit; nothing is stored.
+const prefersLight = window.matchMedia("(prefers-color-scheme: light)");
+function isDark() {
+  const chosen = document.documentElement.dataset.theme;
+  return chosen ? chosen === "dark" : !prefersLight.matches;
 }
-$("theme").addEventListener("click", () => setTheme(document.documentElement.dataset.theme !== "dark"));
-setTheme(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+function labelThemeButton() {
+  $("theme").textContent = isDark() ? "Light theme" : "Dark theme";
+}
+$("theme").addEventListener("click", () => {
+  document.documentElement.dataset.theme = isDark() ? "light" : "dark";
+  labelThemeButton();
+});
+prefersLight.addEventListener("change", labelThemeButton);
+labelThemeButton();
 
 $("install").addEventListener("click", install);
 $("tburl").addEventListener("input", updateParsed);

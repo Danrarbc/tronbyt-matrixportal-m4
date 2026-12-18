@@ -95,9 +95,24 @@ installs both chips in one go:
 | Update the display firmware only | SAMD51 only |
 | Reinstall the ESP32 firmware only | ESP32 merged image at 0x0 (needs this display firmware already running) |
 
-**Settings on the page (optional).** The page can write the board's
-settings together with the firmware, so the setup portal is only needed for
-what is left empty:
+**Settings on the page: all optional.** You can leave everything empty. The
+board then starts its own setup network **Tronbyt-M4-XXXX** and the panel
+shows **SETUP**: join that network with your phone and fill in WiFi and the
+Tronbyt URL there (on an iPhone the setup page opens by itself). Fill in
+only the Tronbyt device URL, and the board asks only for WiFi, with the
+server already filled in. Fill in WiFi too, and it starts straight into
+Tronbyt.
+
+A line next to the Install button says what the current fields will do:
+
+| Filled in | The page says |
+|---|---|
+| nothing | No settings: the board starts the setup network Tronbyt-M4-XXXX and shows SETUP; join it with your phone to set it up. |
+| device URL | Server will be written; the board starts the setup network Tronbyt-M4-XXXX and asks only for WiFi. |
+| WiFi and device URL | WiFi and server will be written; the board starts straight into Tronbyt. |
+| WiFi only | WiFi will be written but no server: the board joins WiFi and waits. Add the Tronbyt device URL, or hold UP at reset later to open the setup network. |
+
+The fields:
 
 - **Tronbyt device URL** as Tronbyt Manager shows it (`ws://host:8000/<id>/ws`
   or `http://host:8000/<id>/next`); the page shows the server and device ID
@@ -112,9 +127,7 @@ same keys the portal saves: `ssid`, `pass`, `url`, `dev`, `key`, only the
 ones filled in) into the nvs partition (0x9000, 0x5000 bytes, read from the
 image's own partition table). For a first install it is placed into the
 merged image's NVS area, which the image otherwise leaves erased, so there
-is one write. With nothing filled in, no settings are written and the board
-starts the setup portal exactly as before. With only the device URL filled
-in, the board starts the portal for WiFi with the server already filled in.
+is one write. With nothing filled in, no settings are written.
 The generator is checked byte for byte against ESP-IDF's
 `nvs_partition_gen.py` in `web/tests.html`.
 

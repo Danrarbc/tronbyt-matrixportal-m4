@@ -5,79 +5,14 @@
    label/control field rows, pill buttons and focus ring. Written from
    scratch for this page; no Tronbyt logo or branding. */
 
+/* Dark is the base theme (Tronbyt's [data-theme="dark"] values); light
+   applies when the system asks for it. The page's theme button sets
+   data-theme, which overrides the system either way. */
 :root {
-  color-scheme: light;
   --font-sans: system-ui, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --page-bg: #f4f5f7;
-  --content-bg: #fbfbfc;
-  --page-text: #171717;
-  --muted-text: #5f656e; /* Tronbyt: #666c75; slightly darker for small text */
-  --header-text-color: #111827;
-  --surface-bg: #ffffff;
-  --surface-subtle: #f7f7f8;
-  --primary-color: #2563eb;
-  --link-color: #1f4fd1;
-  --flash-bg: #eff6ff;
-  --flash-border: #bfdbfe;
-  --flash-text: #1e3a8a;
-  --warn-bg: #fff7e6;
-  --warn-border: #f2d39b;
-  --warn-text: #7a4b00;
-  --input-bg: #ffffff;
-  --input-text: #111827;
-  --input-border: #8c929b; /* Tronbyt: #d7dbe1; darker for 3:1 non-text contrast */
-  --button-bg: #ffffff;
-  --button-text: #111827;
-  --button-primary-bg: #2f3742;
-  --button-primary-hover: #3a4350;
-  --button-primary-text: #ffffff;
-  --danger-text: #b3261e;
-  --enabled-text: #1f7a52;
-  --border-color: #e3e6ea;
-  --shadow-color: rgba(15, 23, 42, 0.06);
-  --log-bg: #15181c;
-  --log-text: #dfe4ea;
   --radius-sm: 10px;
   --radius-lg: 18px;
-}
-
-/* Dark theme: Tronbyt's [data-theme="dark"] values. Follows the system
-   setting unless the page's theme button chose one. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --page-bg: #111315;
-    --content-bg: #17191c;
-    --page-text: #f5f7fa;
-    --muted-text: #a5adb8;
-    --header-text-color: #f5f7fa;
-    --surface-bg: #1c1f23;
-    --surface-subtle: #22262b;
-    --primary-color: #76a8ff;
-    --link-color: #8db5ff;
-    --flash-bg: rgba(118, 168, 255, 0.14);
-    --flash-border: rgba(118, 168, 255, 0.35);
-    --flash-text: #dce8ff;
-    --warn-bg: rgba(242, 180, 80, 0.12);
-    --warn-border: rgba(242, 180, 80, 0.4);
-    --warn-text: #f6d49a;
-    --input-bg: #15181c;
-    --input-text: #f5f7fa;
-    --input-border: #646b75; /* Tronbyt: #353b44 */
-    --button-bg: #20242a;
-    --button-text: #f5f7fa;
-    --button-primary-bg: #c8d0da;
-    --button-primary-hover: #d9e0ea;
-    --button-primary-text: #111315;
-    --danger-text: #ff8c86;
-    --enabled-text: #72c596;
-    --border-color: #2c3138;
-    --shadow-color: rgba(0, 0, 0, 0.22);
-    --log-bg: #0d0f11;
-  }
-}
-:root[data-theme="dark"] {
   color-scheme: dark;
   --page-bg: #111315;
   --content-bg: #17191c;
@@ -107,7 +42,75 @@
   --border-color: #2c3138;
   --shadow-color: rgba(0, 0, 0, 0.22);
   --log-bg: #0d0f11;
+  --log-text: #dfe4ea;
 }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --page-bg: #f4f5f7;
+    --content-bg: #fbfbfc;
+    --page-text: #171717;
+    --muted-text: #5f656e; /* Tronbyt: #666c75; slightly darker for small text */
+    --header-text-color: #111827;
+    --surface-bg: #ffffff;
+    --surface-subtle: #f7f7f8;
+    --primary-color: #2563eb;
+    --link-color: #1f4fd1;
+    --flash-bg: #eff6ff;
+    --flash-border: #bfdbfe;
+    --flash-text: #1e3a8a;
+    --warn-bg: #fff7e6;
+    --warn-border: #f2d39b;
+    --warn-text: #7a4b00;
+    --input-bg: #ffffff;
+    --input-text: #111827;
+    --input-border: #8c929b; /* Tronbyt: #d7dbe1; darker for 3:1 non-text contrast */
+    --button-bg: #ffffff;
+    --button-text: #111827;
+    --button-primary-bg: #2f3742;
+    --button-primary-hover: #3a4350;
+    --button-primary-text: #ffffff;
+    --danger-text: #b3261e;
+    --enabled-text: #1f7a52;
+    --border-color: #e3e6ea;
+    --shadow-color: rgba(15, 23, 42, 0.06);
+    --log-bg: #15181c;
+    --log-text: #dfe4ea;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page-bg: #f4f5f7;
+  --content-bg: #fbfbfc;
+  --page-text: #171717;
+  --muted-text: #5f656e; /* Tronbyt: #666c75; slightly darker for small text */
+  --header-text-color: #111827;
+  --surface-bg: #ffffff;
+  --surface-subtle: #f7f7f8;
+  --primary-color: #2563eb;
+  --link-color: #1f4fd1;
+  --flash-bg: #eff6ff;
+  --flash-border: #bfdbfe;
+  --flash-text: #1e3a8a;
+  --warn-bg: #fff7e6;
+  --warn-border: #f2d39b;
+  --warn-text: #7a4b00;
+  --input-bg: #ffffff;
+  --input-text: #111827;
+  --input-border: #8c929b; /* Tronbyt: #d7dbe1; darker for 3:1 non-text contrast */
+  --button-bg: #ffffff;
+  --button-text: #111827;
+  --button-primary-bg: #2f3742;
+  --button-primary-hover: #3a4350;
+  --button-primary-text: #ffffff;
+  --danger-text: #b3261e;
+  --enabled-text: #1f7a52;
+  --border-color: #e3e6ea;
+  --shadow-color: rgba(15, 23, 42, 0.06);
+  --log-bg: #15181c;
+  --log-text: #dfe4ea;
+}
+
 
 [hidden] { display: none !important; }
 * { box-sizing: border-box; }
