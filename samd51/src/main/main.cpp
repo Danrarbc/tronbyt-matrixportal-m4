@@ -9,6 +9,10 @@
  *
  * Every wait on the ESP32 is bounded; a dead ESP32 is reset via ESP32_RESETN
  * while the panel keeps playing the cached animation.
+ *
+ * Setup mode (ESP32 0.4.0+): while the ESP32 reports TL_WIFI_SETUP the panel
+ * shows "SETUP" and the access point to join instead of content. Holding the
+ * UP or DOWN button while the board starts asks the ESP32 for setup mode.
  */
 
 #include <Adafruit_GFX.h>
@@ -54,6 +58,15 @@ static uint8_t linkFailStreak = 0;
 static uint32_t lastEspResetMs = 0;
 static uint8_t espResetsWithoutSuccess = 0;
 static uint32_t pendingReleaseId = 0;
+
+// ---- setup mode ----
+static bool setupRequestPending = false;  // button held at boot, not yet acknowledged
+static uint32_t setupRequestSinceMs = 0;
+static TlSetupResp setupInfo;
+static bool setupInfoValid = false;
+static uint32_t setupInfoMs = 0;
+static bool setupScreenActive = false;
+static uint32_t setupScreenSinceMs = 0;
 
 // ---- telemetry (sent to the ESP32 in every TL_STATUS request) ----
 static uint32_t bootMagic = 0;  // survives soft reset (SRAM not cleared)
@@ -196,6 +209,63 @@ static void showStatusScreen() {
   lastProgressMs = lastPanelUpdateMs;
 }
 
+static bool buttonHeld() {
+  return digitalRead(BUTTON_UP_PIN) == LOW || digitalRead(BUTTON_DOWN_PIN) == LOW;
+}
+
+static bool espInSetup() {
+  return espStatusValid && espStatus.wifi_state == TL_WIFI_SETUP;
+}
+
+// "SETUP" on top, the access point and portal address scrolling below, and
+// why on the bottom line. Replaces content while the ESP32 is in setup mode.
+static void showSetupScreen() {
+  const uint32_t now = millis();
+  const uint16_t amber = matrix->color565(160, 90, 0);
+  const uint16_t white = matrix->color565(110, 110, 110);
+  const uint16_t dim = matrix->color565(0, 50, 70);
+  char line[96];
+  if (setupInfoValid) {
+    setupInfo.ap_name[sizeof(setupInfo.ap_name) - 1] = '\0';
+    uint32_t ip = setupInfo.ap_ip;
+    snprintf(line, sizeof(line), "WiFi: %s%s - then open http://%u.%u.%u.%u",
+             setupInfo.ap_name, setupInfo.ap_secured ? " (password)" : "",
+             (unsigned)(ip & 0xFF), (unsigned)((ip >> 8) & 0xFF),
+             (unsigned)((ip >> 16) & 0xFF), (unsigned)(ip >> 24));
+  } else {
+    snprintf(line, sizeof(line), "join the board's WiFi to set it up");
+  }
+  const char *why = "";
+  if (setupInfoValid) {
+    switch (setupInfo.reason) {
+      case TL_SETUP_REASON_NO_CONFIG: why = "NEW"; break;
+      case TL_SETUP_REASON_JOIN_FAILED: why = "NO WIFI"; break;
+      case TL_SETUP_REASON_REQUESTED: why = "BUTTON"; break;
+      default: break;
+    }
+  }
+
+  matrix->fillScreen(0);
+  matrix->setTextWrap(false);
+  matrix->setTextSize(1);
+  // Built-in 5x7 font: 6 px per character.
+  matrix->setTextColor(amber);
+  matrix->setCursor((PANEL_WIDTH - 5 * 6 + 1) / 2, 1);
+  matrix->print("SETUP");
+  const int32_t width = (int32_t)strlen(line) * 6;
+  const int32_t span = width + PANEL_WIDTH;
+  const int32_t x = PANEL_WIDTH - (int32_t)((now - setupScreenSinceMs) / SETUP_SCROLL_MS) % span;
+  matrix->setTextColor(white);
+  matrix->setCursor(x, 12);
+  matrix->print(line);
+  matrix->setTextColor(dim);
+  matrix->setCursor((PANEL_WIDTH - (int32_t)strlen(why) * 6 + 1) / 2, 24);
+  matrix->print(why);
+  matrix->show();
+  lastPanelUpdateMs = now;
+  lastProgressMs = now;
+}
+
 static void advancePlayback() {
   if (!cacheValid) return;
   uint32_t now = millis();
@@ -266,13 +336,69 @@ static bool pollStatus() {
     Serial.print("ESP32 ");
     Serial.print(s.fw_version);
     Serial.print(": WiFi ");
-    Serial.print(s.wifi_state == TL_WIFI_UP ? "up" : "down");
+    Serial.print(s.wifi_state == TL_WIFI_UP      ? "up"
+                 : s.wifi_state == TL_WIFI_SETUP ? "setup mode"
+                                                 : "down");
     Serial.print(", free heap ");
     Serial.println(s.free_heap);
   }
   espStatus = s;
   espStatusValid = true;
   return true;
+}
+
+// TL_SETUP: optional (ESP32 0.4.0+); an older ESP32 answers TL_ERR_TYPE.
+static LinkResult setupCommand(uint8_t action, TlSetupResp *resp) {
+  TlSetupReq req;
+  memset(&req, 0, sizeof(req));
+  req.action = action;
+  uint16_t len = 0;
+  LinkResult r = link.command(TL_SETUP, &req, sizeof(req), resp, sizeof(*resp), &len);
+  if (r == LINK_OK && len != sizeof(*resp)) r = LINK_BAD_FRAME;
+  if (r == LINK_OK) noteLinkSuccess();
+  else if (r != LINK_REMOTE_ERROR) noteLinkFailure(r);
+  return r;
+}
+
+static void serviceSetup(uint32_t now) {
+  if (setupRequestPending && espStatusValid) {
+    if (espStatus.wifi_state == TL_WIFI_SETUP) {
+      setupRequestPending = false;
+    } else {
+      TlSetupResp resp;
+      LinkResult r = setupCommand(TL_SETUP_ENTER, &resp);
+      if (r == LINK_OK) {
+        Serial.println("ESP32 is restarting into setup mode.");
+        setupRequestPending = false;
+      } else if (r == LINK_REMOTE_ERROR && link.lastStatus == TL_ERR_TYPE) {
+        Serial.println("This ESP32 firmware has no setup mode (older than 0.4.0).");
+        setupRequestPending = false;
+      }
+    }
+  }
+  if (setupRequestPending && now - setupRequestSinceMs > SETUP_REQUEST_TIMEOUT_MS) {
+    Serial.println("Setup request not acknowledged; giving up.");
+    setupRequestPending = false;
+  }
+
+  if (!espInSetup()) {
+    setupInfoValid = false;
+    return;
+  }
+  if (!setupInfoValid || now - setupInfoMs > SETUP_INFO_REFRESH_MS) {
+    TlSetupResp resp;
+    if (setupCommand(TL_SETUP_QUERY, &resp) == LINK_OK && resp.active) {
+      if (!setupInfoValid) {
+        resp.ap_name[sizeof(resp.ap_name) - 1] = '\0';
+        Serial.print("Setup mode: join WiFi \"");
+        Serial.print(resp.ap_name);
+        Serial.println("\" and open http://192.168.4.1/");
+      }
+      setupInfo = resp;
+      setupInfoValid = true;
+    }
+    setupInfoMs = now;
+  }
 }
 
 static bool releaseAnim(uint32_t id) {
@@ -368,6 +494,10 @@ void setup() {
   if (bootMagic == BOOT_MAGIC) resetCount++;
   bootMagic = BOOT_MAGIC;
   lastProgressMs = millis();
+  pinMode(BUTTON_UP_PIN, INPUT_PULLUP);
+  pinMode(BUTTON_DOWN_PIN, INPUT_PULLUP);
+  delay(5);
+  const bool heldAtStart = buttonHeld();
 
   // Reset the ESP32 first so it boots while the panel self-test runs.
   link.begin();
@@ -396,6 +526,13 @@ void setup() {
     }
   }
 
+  // A button held from reset through the self-test asks for setup mode.
+  if (heldAtStart && buttonHeld()) {
+    Serial.println("Button held at boot: asking the ESP32 for setup mode.");
+    setupRequestPending = true;
+    setupRequestSinceMs = millis();
+  }
+
   // Wait (bounded) for the ESP32 application to answer.
   uint32_t t0 = millis();
   while (millis() - t0 < ESP_BOOT_TIMEOUT_MS) {
@@ -412,13 +549,33 @@ void setup() {
 void loop() {
   checkWatchdog();
   pumpEspLog();
-  advancePlayback();
+  if (!espInSetup()) advancePlayback();
 
   uint32_t now = millis();
   if (now - lastPollMs >= STATUS_POLL_MS) {
     lastPollMs = now;
     pollStatus();
     maybeResetEsp32();
+    serviceSetup(now);
+  }
+
+  // Setup mode replaces content on the panel until the ESP32 leaves it.
+  if (espInSetup()) {
+    if (!setupScreenActive) {
+      setupScreenActive = true;
+      setupScreenSinceMs = now;
+    }
+    if (now - lastPanelUpdateMs >= SETUP_SCROLL_MS) showSetupScreen();
+    delay(1);
+    return;
+  }
+  if (setupScreenActive) {
+    setupScreenActive = false;
+    if (cacheValid) {
+      showCachedFrame(playIndex);
+    } else {
+      showStatusScreen();  // clear the setup text right away
+    }
   }
 
   // A RELEASE that failed earlier: retry it so the ESP32 can prefetch.

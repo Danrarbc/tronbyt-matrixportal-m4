@@ -20,6 +20,9 @@ extern volatile bool gSamdTelemetryValid;
 
 extern int16_t gLastHttpStatus;
 
+// Call once from setup() with the effective settings (settings.h).
+void tronbytConfigure(const char *baseUrl, const char *deviceId, const char *apiKey);
+
 // Call with the slot in BUILDING (animBeginBuild()): writes the body into
 // the shared WebP buffer.
 AnimError tronbytFetch(TronbytImage *out);

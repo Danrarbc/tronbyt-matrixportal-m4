@@ -51,3 +51,16 @@
 #define STALE_MS 180000UL
 // With nothing cached, draw a status screen after this long.
 #define STATUS_SCREEN_AFTER_MS 5000UL
+
+// ---- WiFi setup mode (ESP32 0.4.0+) ----
+// Matrix Portal M4 buttons (variant pins 2 = UP / PB22, 3 = DOWN / PB23),
+// active low. Holding either while the board starts (through the panel
+// self-test, ~2 s) asks the ESP32 for its setup portal (TL_SETUP).
+#define BUTTON_UP_PIN 2
+#define BUTTON_DOWN_PIN 3
+// Keep asking for this long (the ESP32 may still be booting).
+#define SETUP_REQUEST_TIMEOUT_MS 60000UL
+// Refresh the access point name/address this often while in setup mode.
+#define SETUP_INFO_REFRESH_MS 5000UL
+// Setup screen scroll step.
+#define SETUP_SCROLL_MS 40UL

@@ -16,14 +16,19 @@
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 #include <freertos/semphr.h>
+#include <lwip/sockets.h>
 #include <string.h>
 
 #include "config.h"
+#include "health.h"
 #include "webp/decode.h"
 #include "webp/demux.h"
 
 AnimSlot gAnim;
 DecoderMem gDecoderMem;
+OomCounters gOom;
+OomSnapshot gLastOom;
+RxProgress gRx;
 
 static uint8_t *gWebp = nullptr;            // WEBP_BUFFER_BYTES, allocated at boot
 static SemaphoreHandle_t gLock = nullptr;   // slot state transitions + decoder use
@@ -62,6 +67,7 @@ static void closeDecoderLocked() {
 bool animInit() {
   memset((void *)&gAnim, 0, sizeof(gAnim));
   gAnim.state = TL_ANIM_EMPTY;
+  gRx.sockFd = -1;
   gLock = xSemaphoreCreateMutex();
   // One contiguous block, taken while the heap is still unfragmented, so a
   // later allocation failure can never make a valid-sized image unreceivable.
@@ -293,10 +299,48 @@ static uint32_t gSessionMinFree = 0;  // lowest free heap in this decode
 static uint32_t gAllocFailures = 0;   // libwebp allocations that returned NULL
 static uint32_t gLastFailedSize = 0;  // size of the most recent one
 
+// Raw out-of-memory capture, taken inside the allocation hook at the first
+// failed allocation of an armed decode, before libwebp frees anything while
+// it unwinds. Copied into gLastOom only when the decode is reported as out
+// of memory (oomBegin), so a failure libwebp recovers from changes nothing.
+struct OomStage {
+  bool armed;
+  bool captured;
+  uint32_t atMs;
+  uint32_t freeHeap;
+  uint32_t largest;
+  uint32_t request;
+  uint32_t libLive;
+  uint8_t rxActive;
+  uint32_t rxBuffered;
+  uint32_t rxTotal;
+  uint32_t rxStartMs;
+};
+static OomStage gStage;
+static int gLastFailFrame = -1;  // source frame of the last reported decode failure
+
+static void oomArm() {
+  gStage.armed = true;
+  gStage.captured = false;
+}
+
 extern "C" void WebPAllocHookNote(void *ptr, size_t size) {
   if (!ptr) {
     gAllocFailures++;
     gLastFailedSize = (uint32_t)size;
+    if (gStage.armed) {
+      gStage.armed = false;
+      gStage.captured = true;
+      gStage.atMs = millis();
+      gStage.freeHeap = (uint32_t)esp_get_free_heap_size();
+      gStage.largest = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+      gStage.request = (uint32_t)size;
+      gStage.libLive = gLibLive;
+      gStage.rxActive = gRx.active;
+      gStage.rxBuffered = gRx.buffered;
+      gStage.rxTotal = gRx.total;
+      gStage.rxStartMs = gRx.startMs;
+    }
     return;
   }
   gLibLive += (uint32_t)heap_caps_get_allocated_size(ptr);
@@ -368,12 +412,104 @@ const char *animErrorName(AnimError err) {
   return "?";
 }
 
+// ---- out-of-memory snapshot ----
+
+const char *oomContextName(uint8_t c) {
+  return c == OOM_CTX_CHECK ? "check" : c == OOM_CTX_GET_FRAME ? "get_frame" : "none";
+}
+
+const char *oomOutcomeName(uint8_t o) {
+  switch (o) {
+    case OOM_PENDING: return "pending";
+    case OOM_RETRY_OK: return "ok";
+    case OOM_GAVE_UP: return "gave_up";
+    case OOM_NO_TIME: return "no_time";
+    case OOM_ABORTED: return "aborted";
+  }
+  return "?";
+}
+
+static int32_t socketPendingBytes() {
+  int fd = gRx.sockFd;
+  if (fd < 0) return -1;
+  int n = 0;
+  if (lwip_ioctl(fd, FIONREAD, &n) < 0) return -1;
+  return n;
+}
+
+static uint32_t gOomStartMs = 0;
+
+// First failure of a decode: fill gLastOom from the hook's capture.
+static void oomBegin(uint8_t context, const DecodeSession *s, uint32_t image,
+                     uint32_t animId, int keptIndex, uint32_t webpBytes) {
+  gOom.events = gOom.events + 1;
+  OomSnapshot &o = gLastOom;
+  o.event = gOom.events;
+  o.uptimeS = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+  o.context = context;
+  o.outcome = OOM_PENDING;
+  o.retries = 0;
+  uint32_t at = millis();
+  if (gStage.captured) {
+    at = gStage.atMs;
+    o.freeHeap = gStage.freeHeap;
+    o.largestBlock = gStage.largest;
+    o.requestBytes = gStage.request;
+    o.decoderBytes = gStage.libLive > s->liveAtStart ? gStage.libLive - s->liveAtStart : 0;
+    o.rxActive = gStage.rxActive;
+    o.rxBuffered = gStage.rxBuffered;
+    o.rxTotal = gStage.rxTotal;
+    o.rxAgeMs = gStage.rxStartMs ? (int32_t)(at - gStage.rxStartMs) : -1;
+  } else {  // not expected: no hook capture; take what is there now
+    o.freeHeap = (uint32_t)esp_get_free_heap_size();
+    o.largestBlock = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    o.requestBytes = gLastFailedSize;
+    o.decoderBytes = 0;
+    o.rxActive = gRx.active;
+    o.rxBuffered = gRx.buffered;
+    o.rxTotal = gRx.total;
+    o.rxAgeMs = gRx.startMs ? (int32_t)(at - gRx.startMs) : -1;
+  }
+  gStage.captured = false;
+  o.freeBefore = s->freeBefore;
+  o.largestBefore = s->largestBefore;
+  o.image = image;
+  o.animId = animId;
+  o.sourceFrame = (int16_t)gLastFailFrame;
+  o.keptIndex = (int16_t)keptIndex;
+  o.webpBytes = webpBytes;
+  o.sockPending = socketPendingBytes();
+  o.retryMs = 0;
+  gOomStartMs = at;
+}
+
+static void oomFinish(uint8_t outcome, uint8_t retries) {
+  OomSnapshot &o = gLastOom;
+  o.retries = retries;
+  o.retryMs = millis() - gOomStartMs;
+  o.outcome = outcome;
+  if (outcome == OOM_RETRY_OK) gOom.retryOk = gOom.retryOk + 1;
+  if (outcome == OOM_GAVE_UP || outcome == OOM_NO_TIME) gOom.retryFailed = gOom.retryFailed + 1;
+  Serial.printf("[oom] #%u %s image %u anim %u src %d kept %d webp %u: free %u largest %u "
+                "(before decode %u/%u), asked %u, decoder held %u; ws rx %s %u/%u B, %d ms; "
+                "socket pending %d; %s after %u retries, %u ms\n",
+                (unsigned)o.event, oomContextName(o.context), (unsigned)o.image,
+                (unsigned)o.animId, (int)o.sourceFrame, (int)o.keptIndex, (unsigned)o.webpBytes,
+                (unsigned)o.freeHeap, (unsigned)o.largestBlock, (unsigned)o.freeBefore,
+                (unsigned)o.largestBefore, (unsigned)o.requestBytes, (unsigned)o.decoderBytes,
+                o.rxActive ? "active" : "idle", (unsigned)o.rxBuffered, (unsigned)o.rxTotal,
+                (int)o.rxAgeMs, (int)o.sockPending, oomOutcomeName(o.outcome),
+                (unsigned)o.retries, (unsigned)o.retryMs);
+}
+
 // Logs why a decode failed and returns true if it was libwebp running out of
 // memory (as opposed to a corrupt bitstream). `frame` is the source frame
 // GetNext failed on, or -1 if WebPAnimDecoderNew itself failed. Call before
 // deleting `dec`: the demuxer belongs to it.
 static bool reportDecodeFailure(const char *where, const DecodeSession *s,
-                                WebPAnimDecoder *dec, int frame) {
+                                WebPAnimDecoder *dec, int frame, bool quiet = false) {
+  gLastFailFrame = frame;
+  if (quiet && sessionOutOfMemory(s)) return true;  // retries: the [oom] line has it
   const uint32_t freeNow = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
   const uint32_t largestNow = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
   char at[24];
@@ -438,26 +574,14 @@ static bool newDecoder(size_t length, WebPAnimDecoder **out) {
   return *out != nullptr;
 }
 
-AnimError animPrepare(size_t length, uint32_t dwellMs, uint8_t brightness) {
-  if (length == 0 || length > WEBP_BUFFER_BYTES) return ERR_BODY_TOO_LARGE;
-
-  // Header-only peek (allocates nothing) so oversized canvases are skipped
-  // before the decoder allocates two full-size RGBA canvases.
-  int peekW = 0, peekH = 0;
-  if (!WebPGetInfo(gWebp, length, &peekW, &peekH)) return ERR_WEBP_DECODE;
-  if (peekW <= 0 || peekH <= 0) return ERR_BAD_DIMENSIONS;
-  if ((uint32_t)peekW > MAX_SOURCE_WIDTH || (uint32_t)peekH > MAX_SOURCE_HEIGHT) {
-    Serial.printf("[anim] skip %dx%d source: only up to %ux%u is supported "
-                  "(no decoder allocated)\n",
-                  peekW, peekH, (unsigned)MAX_SOURCE_WIDTH, (unsigned)MAX_SOURCE_HEIGHT);
-    return ERR_SOURCE_TOO_LARGE;
-  }
-
-  DecodeSession session;
+// One integrity pass + plan. Returns ERR_DECODER_NO_MEMORY when libwebp ran
+// out of heap; animPrepare() retries that.
+static AnimError prepareOnce(size_t length, uint32_t dwellMs, uint8_t brightness, bool quiet,
+                             DecodeSession &session) {
   sessionBegin(&session);
   WebPAnimDecoder *decoder = nullptr;
   if (!newDecoder(length, &decoder)) {
-    bool oom = reportDecodeFailure("check pass", &session, nullptr, -1);
+    bool oom = reportDecodeFailure("check pass", &session, nullptr, -1, quiet);
     sessionEnd(&session);
     return oom ? ERR_DECODER_NO_MEMORY : ERR_WEBP_DECODE;
   }
@@ -523,7 +647,7 @@ AnimError animPrepare(size_t length, uint32_t dwellMs, uint8_t brightness) {
     int64_t t0 = esp_timer_get_time();
     if (!WebPAnimDecoderHasMoreFrames(decoder) ||
         !WebPAnimDecoderGetNext(decoder, &canvas, &timestamp)) {
-      bool oom = reportDecodeFailure("check pass", &session, decoder, (int)i);
+      bool oom = reportDecodeFailure("check pass", &session, decoder, (int)i, quiet);
       WebPAnimDecoderDelete(decoder);
       sessionEnd(&session);
       return oom ? ERR_DECODER_NO_MEMORY : ERR_WEBP_DECODE;
@@ -568,6 +692,8 @@ AnimError animPrepare(size_t length, uint32_t dwellMs, uint8_t brightness) {
   gAnim.sourceWidth = (uint16_t)sw;
   gAnim.sourceHeight = (uint16_t)sh;
   gAnim.worstGetFrameMs = worstGetMs;
+  gAnim.slowestFrameUs = slowestUs;
+  gAnim.imageTag = gHealth.imagesReceived;
   for (uint16_t k = 0; k < keptCount; k++) {
     gAnim.durations[k] = kept[k].durationMs;
     gAnim.sourceIndex[k] = kept[k].sourceIndex;
@@ -582,6 +708,48 @@ AnimError animPrepare(size_t length, uint32_t dwellMs, uint8_t brightness) {
                 (unsigned)session.freeBefore, (unsigned)session.largestBefore,
                 (unsigned)sessionPeak(&session), (unsigned)gSessionMinFree);
   return ERR_NONE;
+}
+
+AnimError animPrepare(size_t length, uint32_t dwellMs, uint8_t brightness) {
+  if (length == 0 || length > WEBP_BUFFER_BYTES) return ERR_BODY_TOO_LARGE;
+
+  // Header-only peek (allocates nothing) so oversized canvases are skipped
+  // before the decoder allocates two full-size RGBA canvases.
+  int peekW = 0, peekH = 0;
+  if (!WebPGetInfo(gWebp, length, &peekW, &peekH)) return ERR_WEBP_DECODE;
+  if (peekW <= 0 || peekH <= 0) return ERR_BAD_DIMENSIONS;
+  if ((uint32_t)peekW > MAX_SOURCE_WIDTH || (uint32_t)peekH > MAX_SOURCE_HEIGHT) {
+    Serial.printf("[anim] skip %dx%d source: only up to %ux%u is supported "
+                  "(no decoder allocated)\n",
+                  peekW, peekH, (unsigned)MAX_SOURCE_WIDTH, (unsigned)MAX_SOURCE_HEIGHT);
+    return ERR_SOURCE_TOO_LARGE;
+  }
+
+  // Out of memory: wait and try again (OOM_RETRY_MAX times) before giving
+  // up. This runs in loop() with the received WebP still in the one receive
+  // buffer, so the socket cannot be read meanwhile (there is nowhere to put
+  // a next message); the waits let the WiFi/lwIP tasks run.
+  DecodeSession check;
+  oomArm();
+  uint8_t retries = 0;
+  for (;;) {
+    AnimError err = prepareOnce(length, dwellMs, brightness, retries > 0, check);
+    if (err != ERR_DECODER_NO_MEMORY) {
+      // Memory was found (a later failure of another kind is reported as
+      // that kind by the caller).
+      if (retries > 0) oomFinish(OOM_RETRY_OK, retries);
+      return err;
+    }
+    if (retries == 0) {
+      oomBegin(OOM_CTX_CHECK, &check, gHealth.imagesReceived, 0, -1, (uint32_t)length);
+    }
+    if (retries >= OOM_RETRY_MAX) {
+      oomFinish(OOM_GAVE_UP, retries);
+      return ERR_DECODER_NO_MEMORY;
+    }
+    retries++;
+    vTaskDelay(pdMS_TO_TICKS(OOM_RETRY_STEP_MS * retries));
+  }
 }
 
 uint8_t animFillInfo(TlAnimInfoResp *info) {
@@ -604,14 +772,9 @@ uint8_t animFillInfo(TlAnimInfoResp *info) {
   return status;
 }
 
-static uint8_t renderLocked(uint32_t id, uint16_t index, uint8_t *pixels) {
-  for (auto &c : gCache) {
-    if (c.id == id && c.index == (int32_t)index) {
-      memcpy(pixels, c.pixels, TL_FRAME_BYTES);
-      return TL_OK;
-    }
-  }
-
+// Decode forward to kept frame `index` into `pixels`. On failure the decoder
+// is closed (a retry starts clean).
+static uint8_t decodeLocked(uint32_t id, uint16_t index, uint8_t *pixels, bool quiet) {
   const uint16_t target = gAnim.sourceIndex[index];
   if (gDec && gDecNext > target) {
     WebPAnimDecoderReset(gDec);  // backwards: start over from frame 0
@@ -624,7 +787,7 @@ static uint8_t renderLocked(uint32_t id, uint16_t index, uint8_t *pixels) {
     sessionBegin(&gPull);
     if (!newDecoder(gAnim.webpLength, &gDec)) {
       gDec = nullptr;
-      bool oom = reportDecodeFailure("GET_FRAME", &gPull, nullptr, -1);
+      bool oom = reportDecodeFailure("GET_FRAME", &gPull, nullptr, -1, quiet);
       sessionEnd(&gPull);
       return oom ? TL_ERR_NO_MEMORY : TL_ERR_DECODE;
     }
@@ -636,7 +799,7 @@ static uint8_t renderLocked(uint32_t id, uint16_t index, uint8_t *pixels) {
     int timestamp = 0;
     if (!WebPAnimDecoderHasMoreFrames(gDec) ||
         !WebPAnimDecoderGetNext(gDec, &canvas, &timestamp)) {
-      bool oom = reportDecodeFailure("GET_FRAME", &gPull, gDec, (int)gDecNext);
+      bool oom = reportDecodeFailure("GET_FRAME", &gPull, gDec, (int)gDecNext, quiet);
       closeDecoderLocked();  // frees the decoder: a retry starts clean
       return oom ? TL_ERR_NO_MEMORY : TL_ERR_DECODE;
     }
@@ -657,9 +820,58 @@ static uint8_t renderLocked(uint32_t id, uint16_t index, uint8_t *pixels) {
   return TL_OK;
 }
 
+// Called with the lock held; may drop it while waiting between retries.
+static uint8_t renderLocked(uint32_t id, uint16_t index, uint8_t *pixels, int64_t startUs) {
+  for (auto &c : gCache) {
+    if (c.id == id && c.index == (int32_t)index) {
+      memcpy(pixels, c.pixels, TL_FRAME_BYTES);
+      return TL_OK;
+    }
+  }
+
+  oomArm();
+  uint8_t retries = 0;
+  for (;;) {
+    uint8_t st = decodeLocked(id, index, pixels, retries > 0);
+    if (st != TL_ERR_NO_MEMORY) {
+      if (retries > 0) oomFinish(OOM_RETRY_OK, retries);  // memory was found
+      return st;
+    }
+    if (retries == 0) {
+      oomBegin(OOM_CTX_GET_FRAME, &gPull, gAnim.imageTag, id, index, (uint32_t)gAnim.webpLength);
+    }
+    if (retries >= OOM_RETRY_MAX) {
+      oomFinish(OOM_GAVE_UP, retries);
+      return TL_ERR_NO_MEMORY;
+    }
+    // The SAMD51 waits at most LINK_FRAME_READY_TIMEOUT_MS (1000) for this
+    // answer. The decoder is closed now, so a retry decodes from source
+    // frame 0 again: only try if that still fits the deadline.
+    uint32_t waitMs = OOM_RETRY_STEP_MS * (retries + 1u);
+    uint32_t elapsedMs = (uint32_t)((esp_timer_get_time() - startUs) / 1000);
+    uint32_t redecodeMs =
+        (uint32_t)(((uint64_t)gAnim.sourceIndex[index] + 1u) * gAnim.slowestFrameUs / 1000u) + 2u;
+    if (elapsedMs + waitMs + redecodeMs > OOM_GET_FRAME_DEADLINE_MS) {
+      oomFinish(OOM_NO_TIME, retries);
+      return TL_ERR_NO_MEMORY;
+    }
+    retries++;
+    // Let loop() run meanwhile (it takes this lock on every pass, and keeps
+    // reading the WebSocket while we wait).
+    unlock();
+    vTaskDelay(pdMS_TO_TICKS(waitMs));
+    lock();
+    if (gAnim.state != TL_ANIM_READY || gAnim.id != id) {
+      oomFinish(OOM_ABORTED, retries);
+      return gAnim.state != TL_ANIM_READY ? TL_ERR_NOT_READY : TL_ERR_STALE;
+    }
+  }
+}
+
 uint8_t animRenderFrame(uint32_t id, uint16_t index, uint8_t *pixels,
                         uint16_t *durationMs) {
   uint8_t status;
+  const int64_t startUs = esp_timer_get_time();
   lock();
   if (gAnim.state != TL_ANIM_READY) {
     status = TL_ERR_NOT_READY;
@@ -669,7 +881,7 @@ uint8_t animRenderFrame(uint32_t id, uint16_t index, uint8_t *pixels,
     status = TL_ERR_INDEX;
   } else {
     *durationMs = gAnim.durations[index];
-    status = renderLocked(id, index, pixels);
+    status = renderLocked(id, index, pixels, startUs);
   }
   unlock();
   return status;

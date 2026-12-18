@@ -28,6 +28,9 @@ extern HealthStats gHealth;
 
 #define HEALTH_INC(field) (gHealth.field = gHealth.field + 1)
 
+// "nvs", "compiled" or "mixed": where the settings came from (no values).
+void healthSetConfigSource(const char *source);
+
 // Call every loop(). Starts the server once WiFi is up, then answers at most
 // one request per call (bounded to HEALTH_REQUEST_TIMEOUT_MS).
 void healthService(bool wifiUp);

@@ -9,17 +9,26 @@
 //  0  /next polling (tronbyt.cpp): the next image is fetched as soon as the
 //     SAMD51 has pulled the current one.
 // Either way it is ready long before the current dwell ends.
+//
+// Setup mode (0.4.0, portal.cpp) replaces all of that when no WiFi network
+// is configured, when the configured one was not joined within
+// SETUP_AFTER_JOIN_FAIL_MS of boot, or when the SAMD51 asks for it (button
+// held at boot). Mode switches always go through a restart, so normal mode
+// never carries portal objects and setup mode never carries the WebSocket.
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
 #include <esp_random.h>
+#include <esp_wifi.h>
 
 #include "anim.h"
 #include "config.h"
 #include "health.h"
 #include "link_slave.h"
 #include "pipeline.h"
+#include "portal.h"
+#include "settings.h"
 #include "tronbyt.h"
 #include "ws_client.h"
 
@@ -31,6 +40,33 @@ static uint32_t lastFetchAttemptMs = 0;
 static uint32_t wifiDownSinceMs = 0;
 static uint32_t lastWifiBeginMs = 0;
 static uint32_t lastHeartbeatMs = 0;
+static bool everJoined = false;  // since this boot
+
+// SSID/password are not kept by this file: WiFi.begin() hands them to the
+// WiFi driver (RAM only, WiFi.persistent(false)), and a re-begin reads them
+// back from there. Keeps normal mode free of extra static buffers.
+static void wifiBeginFromDriver() {
+  wifi_config_t cfg;
+  if (esp_wifi_get_config(WIFI_IF_STA, &cfg) != ESP_OK) return;
+  char ssid[SETTINGS_SSID_MAX + 1];
+  char pass[SETTINGS_PASS_MAX + 1];
+  memcpy(ssid, cfg.sta.ssid, SETTINGS_SSID_MAX);
+  ssid[SETTINGS_SSID_MAX] = '\0';
+  memcpy(pass, cfg.sta.password, SETTINGS_PASS_MAX);
+  pass[SETTINGS_PASS_MAX] = '\0';
+  Serial.printf("[wifi] connecting to %s\n", ssid);
+  WiFi.disconnect();
+  WiFi.begin(ssid, pass);
+  memset(pass, 0, sizeof(pass));
+}
+
+static void currentSsid(char *out, size_t cap) {
+  wifi_config_t cfg;
+  out[0] = '\0';
+  if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+    snprintf(out, cap, "%.*s", SETTINGS_SSID_MAX, (const char *)cfg.sta.ssid);
+  }
+}
 
 void logHeap(const char *where) {
   Serial.printf("[heap] %s: free %u, min %u, largest %u\n", where,
@@ -48,6 +84,7 @@ static void serviceWifi() {
     }
     gLinkStatus.wifiState = TL_WIFI_UP;
     wifiDownSinceMs = 0;
+    everJoined = true;
     return;
   }
   if (gLinkStatus.wifiState == TL_WIFI_UP) Serial.println("[wifi] lost");
@@ -55,9 +92,16 @@ static void serviceWifi() {
   if (wifiDownSinceMs == 0) wifiDownSinceMs = now ? now : 1;
   if (now - lastWifiBeginMs > 20000) {
     lastWifiBeginMs = now;
-    Serial.printf("[wifi] connecting to %s\n", WIFI_SSID);
-    WiFi.disconnect();
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    wifiBeginFromDriver();
+  }
+  // Never joined since boot: the network is gone or the settings are wrong.
+  // Setup mode keeps retrying it, so a router reboot does not strand us.
+  if (!everJoined && now > SETUP_AFTER_JOIN_FAIL_MS) {
+    char ssid[SETTINGS_SSID_MAX + 1];
+    currentSsid(ssid, sizeof(ssid));
+    Serial.printf("[wifi] could not join \"%s\" within %u s of boot\n", ssid,
+                  (unsigned)(SETUP_AFTER_JOIN_FAIL_MS / 1000));
+    portalRestartInto(TL_SETUP_REASON_JOIN_FAILED);
   }
   if (now - wifiDownSinceMs > WIFI_RESTART_AFTER_MS) {
     Serial.println("[wifi] down too long, restarting ESP32");
@@ -142,6 +186,20 @@ void setup() {
   // cached (which would make the SAMD51 think it already has the image).
   nextAnimId = esp_random() | 1u;
 
+  uint8_t setupReason = portalTakeBootRequest();
+  // Read on the stack; normal mode keeps only the transport strings (and the
+  // WiFi driver its SSID/password).
+  Settings settings;
+  settingsLoad(&settings);
+  if (setupReason == TL_SETUP_REASON_NONE && settings.ssid[0] == '\0') {
+    setupReason = TL_SETUP_REASON_NO_CONFIG;
+  }
+  Serial.printf("[boot] settings: %s; WiFi \"%s\"; Tronbyt %s, device %s, API key %s\n",
+                settingsSource(&settings), settings.ssid,
+                settings.baseUrl[0] ? settings.baseUrl : "(none)",
+                settings.deviceId[0] ? settings.deviceId : "(none)",
+                settings.apiKey[0] ? "set" : "none");
+
   if (!animInit()) {
     Serial.println("[boot] cannot allocate frame buffers; restarting");
     delay(1000);
@@ -154,6 +212,17 @@ void setup() {
   }
   logHeap("after init");
 
+  if (setupReason != TL_SETUP_REASON_NONE) {
+    portalRun(setupReason, settings);  // never returns
+  }
+
+#if TRONBYT_TRANSPORT_WS
+  wsConfigure(settings.baseUrl, settings.deviceId, settings.apiKey);
+#else
+  tronbytConfigure(settings.baseUrl, settings.deviceId, settings.apiKey);
+#endif
+  healthSetConfigSource(settingsSource(&settings));
+
   // Stable DHCP hostname (for reservations); must be set before WiFi.mode().
   WiFi.setHostname(DEVICE_HOSTNAME);
   WiFi.persistent(false);  // never write credentials to NVS (keeps NINA rollback clean)
@@ -162,10 +231,17 @@ void setup() {
   WiFi.setAutoReconnect(true);
   gLinkStatus.wifiState = TL_WIFI_CONNECTING;
   lastWifiBeginMs = millis();
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.begin(settings.ssid, settings.pass);
+  memset(&settings, 0, sizeof(settings));  // no stray copy of the password
 }
 
 void loop() {
+  if (gSetupRequested) {
+    // The SAMD51 asked (button held at its boot). Give the link task time to
+    // send the answer, then restart into setup mode.
+    delay(300);
+    portalRestartInto(TL_SETUP_REASON_REQUESTED);
+  }
   serviceWifi();
   uint32_t now = millis();
 

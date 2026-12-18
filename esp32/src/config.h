@@ -1,10 +1,31 @@
 #pragma once
 
-#if __has_include("secrets.h")
+// ---- Settings ----
+// Since 0.4.0 WiFi and Tronbyt settings come from NVS (written by the setup
+// portal, settings.cpp). secrets.h is an optional developer convenience: its
+// values are used for any setting NVS does not have. Without it (or with
+// -DTRONBYT_NO_SECRETS, as scripts/build_release.py builds) the image
+// contains no credentials at all and the first boot starts the setup portal.
+#if __has_include("secrets.h") && !defined(TRONBYT_NO_SECRETS)
 #include "secrets.h"
+#define TRONBYT_HAVE_SECRETS_H 1
 #else
-#warning "esp32/src/secrets.h not found: building with placeholder WiFi/Tronbyt settings from secrets.h.example"
-#include "secrets.h.example"
+#define TRONBYT_HAVE_SECRETS_H 0
+#endif
+#ifndef WIFI_SSID
+#define WIFI_SSID ""
+#endif
+#ifndef WIFI_PASS
+#define WIFI_PASS ""
+#endif
+#ifndef TRONBYT_BASE_URL
+#define TRONBYT_BASE_URL ""
+#endif
+#ifndef TRONBYT_DEVICE_ID
+#define TRONBYT_DEVICE_ID ""
+#endif
+#ifndef TRONBYT_API_KEY
+#define TRONBYT_API_KEY ""
 #endif
 
 // ---- Transport to Tronbyt ----
@@ -16,7 +37,7 @@
 #define TRONBYT_TRANSPORT_WS 1
 #endif
 
-#define FIRMWARE_VERSION "0.3.1+dual-chip"
+#define FIRMWARE_VERSION "0.4.0+dual-chip"
 #define FIRMWARE_TYPE "MatrixPortal-M4-DualChip"
 
 // ---- Pins: AirLift ESP32 side (adafruit/nina-fw boards/esp32/board.h) ----
@@ -82,8 +103,39 @@
 // Drop a READY animation the SAMD51 has not pulled for this long, so a
 // stuck or rebooting SAMD51 never gets very stale content.
 #define READY_MAX_AGE_MS 120000u
-// Restart the ESP32 if WiFi has been down this long.
+// Restart the ESP32 if WiFi has been down this long (after it had joined).
 #define WIFI_RESTART_AFTER_MS 300000u
+
+// ---- Setup mode (portal.cpp) ----
+// Never joined the configured network this long after boot: restart into
+// setup mode (which keeps retrying the network, see below).
+#define SETUP_AFTER_JOIN_FAIL_MS 180000u
+// In setup mode entered that way, try the saved network again this often
+// while no phone/laptop is connected to the setup access point; joining it
+// restarts into normal mode.
+#define SETUP_STA_RETRY_MS 60000u
+#define SETUP_STA_ATTEMPT_MS 20000u
+// Setup mode entered with the button but with a network configured: back to
+// normal mode after this long without anyone on the access point.
+#define SETUP_IDLE_EXIT_MS 600000u
+// Access point: "Tronbyt-M4-XXXX" (last 2 MAC bytes). Open by default (see
+// README "Setup portal"); define a password of 8..63 characters in
+// secrets.h to protect it.
+#define SETUP_AP_PREFIX "Tronbyt-M4-"
+#ifndef SETUP_AP_PASSWORD
+#define SETUP_AP_PASSWORD ""
+#endif
+#define SETUP_AP_CHANNEL 6
+
+// ---- Out-of-memory retry (anim.cpp) ----
+// When libwebp cannot allocate, wait and decode again instead of skipping:
+// up to OOM_RETRY_MAX retries, waiting OOM_RETRY_STEP_MS x try number
+// (25+50+75+100 = 250 ms in total). A GET_FRAME retry must also finish
+// within OOM_GET_FRAME_DEADLINE_MS of the request (SAMD51 waits up to 1000 ms
+// for READY); a retry that would not fit is not attempted.
+#define OOM_RETRY_MAX 4u
+#define OOM_RETRY_STEP_MS 25u
+#define OOM_GET_FRAME_DEADLINE_MS 800u
 
 // ---- Network identity / health endpoint ----
 // DHCP hostname (stable, for DHCP reservations). Override in secrets.h.

@@ -44,6 +44,7 @@
 #include "health.h"
 #include "link_slave.h"
 #include "pipeline.h"
+#include "settings.h"
 
 // ---- connection state ----
 static esp_transport_handle_t gBase = nullptr;  // tcp or ssl
@@ -90,10 +91,13 @@ static uint32_t gImages = 0, gDropped = 0;
 
 // ---------------------------------------------------------------------------
 
-static bool parseBaseUrl() {
-  // TRONBYT_BASE_URL is http[s]://host[:port][/prefix]
-  const char *url = TRONBYT_BASE_URL;
+static bool parseBaseUrl(const char *url, const char *deviceId, const char *apiKey) {
+  // url is http[s]://host[:port][/prefix] (settings.cpp)
   const char *rest;
+  if (url[0] == '\0' || deviceId[0] == '\0') {
+    Serial.println("[ws] no Tronbyt server / device id configured; use the setup portal");
+    return false;
+  }
   if (strncmp(url, "http://", 7) == 0) {
     gSecure = false;
     gPort = 80;
@@ -103,7 +107,7 @@ static bool parseBaseUrl() {
     gPort = 443;
     rest = url + 8;
   } else {
-    Serial.printf("[ws] TRONBYT_BASE_URL must start with http:// or https://: %s\n", url);
+    Serial.printf("[ws] Tronbyt base URL must start with http:// or https://: %s\n", url);
     return false;
   }
   const char *slash = strchr(rest, '/');
@@ -115,15 +119,19 @@ static bool parseBaseUrl() {
   gHost[hostLen] = '\0';
   if (colon) gPort = atoi(colon + 1);
   // Path: prefix without trailing '/', then /{device_id}/ws
-  char prefix[96] = "";
+  char prefix[SETTINGS_URL_MAX + 1] = "";
   if (slash) {
     snprintf(prefix, sizeof(prefix), "%s", slash);
     size_t n = strlen(prefix);
     while (n > 0 && prefix[n - 1] == '/') prefix[--n] = '\0';
   }
-  snprintf(gPath, sizeof(gPath), "%s/%s/ws", prefix, TRONBYT_DEVICE_ID);
-  if (strlen(TRONBYT_API_KEY) > 0) {
-    snprintf(gAuth, sizeof(gAuth), "Bearer %s", TRONBYT_API_KEY);
+  int pathLen = snprintf(gPath, sizeof(gPath), "%s/%s/ws", prefix, deviceId);
+  if (pathLen < 0 || pathLen >= (int)sizeof(gPath)) {
+    Serial.println("[ws] Tronbyt URL path + device id too long");
+    return false;
+  }
+  if (strlen(apiKey) > 0) {
+    snprintf(gAuth, sizeof(gAuth), "Bearer %s", apiKey);
   } else {
     gAuth[0] = '\0';
   }
@@ -144,6 +152,7 @@ static bool sendText(const char *json) {
 }
 
 static void resetMessage() {
+  gRx.active = 0;
   // A binary message abandoned half-way gives the slot back.
   if (gBuilding) animAbortBuild();
   gBuilding = false;
@@ -165,6 +174,7 @@ static void disconnect(const char *why) {
   }
   gConnected = false;
   gHealth.wsConnected = false;
+  gRx.sockFd = -1;
   resetMessage();
   // A READY image stays READY (the SAMD51 can still pull it); its ACK is
   // moot: a new connection starts a fresh send cycle on the server.
@@ -210,6 +220,7 @@ static void tryConnect() {
     return;
   }
   gConnected = true;
+  gRx.sockFd = esp_transport_get_socket(gWs);
   gConnects++;
   HEALTH_INC(wsConnects);
   gHealth.wsConnected = true;
@@ -403,6 +414,16 @@ static bool frameStart(int opcode, int payloadLen) {
       gDiscardWhy = "slot busy";
     }
   }
+  if (gMsg == MSG_BINARY) {
+    // Receive progress for the out-of-memory snapshot (anim.cpp).
+    if (!gRx.active) {
+      gRx.startMs = millis();
+      gRx.total = 0;
+      gRx.buffered = 0;
+      gRx.active = 1;
+    }
+    gRx.total = gRx.total + (uint32_t)payloadLen;
+  }
   if (gMsg == MSG_BINARY && !gDiscard) {
     // The message must fit the boot-time buffer; anything bigger is drained
     // through the 1 KB scratch buffer and never stored.
@@ -430,6 +451,7 @@ static void consume(const uint8_t *data, int n, bool inPlace) {
       }
     }
   } else if (gMsg == MSG_BINARY) {
+    gRx.buffered = gRx.buffered + (uint32_t)n;
     if (gDiscard) {
       gDiscardBytes += (size_t)n;
     } else {
@@ -443,7 +465,10 @@ static bool gFrameIsData = false;  // current frame belongs to gMsg
 
 static void frameDone() {
   gFrameRemaining = 0;
-  if (gFrameIsData && gFrameFin && gMsg != MSG_NONE) messageComplete();
+  if (gFrameIsData && gFrameFin && gMsg != MSG_NONE) {
+    gRx.active = 0;  // complete: the decode that follows is of this message
+    messageComplete();
+  }
 }
 
 // Read whatever has arrived, for at most ~100 ms.
@@ -552,12 +577,12 @@ static void serviceAck() {
   }
 }
 
+void wsConfigure(const char *baseUrl, const char *deviceId, const char *apiKey) {
+  gRx.sockFd = -1;
+  gUrlOk = parseBaseUrl(baseUrl, deviceId, apiKey);
+}
+
 void wsService(bool wifiUp) {
-  static bool initDone = false;
-  if (!initDone) {
-    initDone = true;
-    gUrlOk = parseBaseUrl();
-  }
   if (!gUrlOk) return;
 
   if (!wifiUp) {
@@ -598,6 +623,7 @@ void wsService(bool wifiUp) {
 
 #else  // !TRONBYT_TRANSPORT_WS
 
+void wsConfigure(const char *, const char *, const char *) {}
 void wsService(bool) {}
 
 #endif

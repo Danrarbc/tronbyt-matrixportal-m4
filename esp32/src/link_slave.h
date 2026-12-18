@@ -19,6 +19,11 @@ extern volatile bool gSkipRequested;
 // transport turns this into Tronbyt's {"displaying": n} ACK. 0 = none yet.
 extern volatile uint32_t gPulledAnimId;
 
+// TL_SETUP (0.4.0). gSetupRequested: the SAMD51 asked for setup mode;
+// loop() restarts into it. gSetupReason: TlSetupReason while in setup mode.
+extern volatile bool gSetupRequested;
+extern volatile uint8_t gSetupReason;
+
 extern volatile uint32_t gLinkTransactions;
 extern volatile uint32_t gLinkRxErrors;
 // Longest GET_FRAME (on-demand decode) since boot, in microseconds.

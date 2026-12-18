@@ -35,6 +35,10 @@ enum TlType : uint8_t {
   TL_GET_FRAME = 0x03,
   TL_RELEASE = 0x04,
   TL_SKIP = 0x05,
+  // Optional extension (0.4.0): setup-mode query / request. An ESP32 that
+  // does not know it answers TL_ERR_TYPE; no existing struct changed, so
+  // TL_PROTO_VERSION stays 1.
+  TL_SETUP = 0x06,
   TL_RESPONSE_BIT = 0x80,
   // Sent by the ESP32 when it has nothing to answer (first transaction
   // after boot, or after a request it could not even frame-check).
@@ -65,6 +69,23 @@ enum TlWifiState : uint8_t {
   TL_WIFI_DOWN = 0,
   TL_WIFI_CONNECTING = 1,
   TL_WIFI_UP = 2,
+  // 0.4.0: the ESP32 runs its WiFi setup portal (own access point), not
+  // Tronbyt. Older SAMD51 firmware treats it like "not up".
+  TL_WIFI_SETUP = 3,
+};
+
+// TlSetupReq.action
+enum TlSetupAction : uint8_t {
+  TL_SETUP_QUERY = 0,  // just report (TlSetupResp)
+  TL_SETUP_ENTER = 1,  // restart into setup mode (no-op if already in it)
+};
+
+// TlSetupResp.reason: why the ESP32 is in setup mode.
+enum TlSetupReason : uint8_t {
+  TL_SETUP_REASON_NONE = 0,       // not in setup mode
+  TL_SETUP_REASON_NO_CONFIG = 1,  // no WiFi network configured
+  TL_SETUP_REASON_JOIN_FAILED = 2,// configured network not joined within 3 min
+  TL_SETUP_REASON_REQUESTED = 3,  // SAMD51 sent TL_SETUP_ENTER (button at boot)
 };
 
 #pragma pack(push, 1)
@@ -138,12 +159,28 @@ struct TlReleaseReq {
   uint32_t anim_id;
 };
 
+struct TlSetupReq {
+  uint8_t action;        // TlSetupAction
+  uint8_t reserved[3];
+};
+
+struct TlSetupResp {
+  uint8_t active;        // 1 = setup portal running
+  uint8_t reason;        // TlSetupReason
+  uint8_t ap_secured;    // 1 = the access point has a password
+  uint8_t reserved;
+  uint32_t ap_ip;        // portal address, first octet in the lowest byte
+  char ap_name[24];      // NUL-terminated access point name
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(TlHeader) == TL_HEADER_BYTES, "header size");
 static_assert(sizeof(TlFrameResp) <= TL_MAX_PAYLOAD, "frame must fit one transfer");
 static_assert(sizeof(TlStatusResp) <= TL_MAX_PAYLOAD, "status fits");
 static_assert(sizeof(TlAnimInfoResp) <= TL_MAX_PAYLOAD, "info fits");
+static_assert(sizeof(TlSetupReq) == 4, "setup req");
+static_assert(sizeof(TlSetupResp) == 32, "setup resp");
 static_assert(TL_XFER_BYTES % 4 == 0, "ESP32 slave DMA needs multiples of 4");
 
 #ifdef __cplusplus

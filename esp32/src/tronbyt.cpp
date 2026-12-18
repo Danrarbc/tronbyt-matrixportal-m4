@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "settings.h"
 
 TlStatusReq gSamdTelemetry;
 volatile bool gSamdTelemetryValid = false;
@@ -43,7 +44,16 @@ class BodyBuffer : public Stream {
   bool overflow_ = false;
 };
 
-static long headerLong(HTTPClient &http, const char *name, long fallback) {
+// The URL and API key are not kept in RAM between fetches: tronbytFetch()
+// reads the settings (NVS / secrets.h) into a stack copy each time.
+void tronbytConfigure(const char *baseUrl, const char *deviceId, const char *apiKey) {
+  (void)apiKey;
+  if (!TRONBYT_TRANSPORT_WS && (baseUrl[0] == '\0' || deviceId[0] == '\0')) {
+    Serial.println("[http] no Tronbyt server / device id configured; use the setup portal");
+  }
+}
+
+[[maybe_unused]] static long headerLong(HTTPClient &http, const char *name, long fallback) {
   String v = http.header(name);
   v.trim();
   if (v.length() == 0) return fallback;
@@ -53,7 +63,7 @@ static long headerLong(HTTPClient &http, const char *name, long fallback) {
   return parsed;
 }
 
-static void addTelemetryHeaders(HTTPClient &http) {
+[[maybe_unused]] static void addTelemetryHeaders(HTTPClient &http) {
   if (!gSamdTelemetryValid) return;
   TlStatusReq t = gSamdTelemetry;
   http.addHeader("X-M4-Uptime", String(t.uptime_s));
@@ -68,12 +78,17 @@ static void addTelemetryHeaders(HTTPClient &http) {
 
 AnimError tronbytFetch(TronbytImage *out) {
   memset(out, 0, sizeof(*out));
+#if TRONBYT_TRANSPORT_WS
+  return ERR_HTTP_CONNECT;  // not used by the WebSocket build
+#else
   if (WiFi.status() != WL_CONNECTED) return ERR_WIFI_DOWN;
+  Settings settings;
+  settingsLoad(&settings);
+  if (settings.baseUrl[0] == '\0' || settings.deviceId[0] == '\0') return ERR_HTTP_CONNECT;
 
-  String url = TRONBYT_BASE_URL;
-  while (url.endsWith("/")) url.remove(url.length() - 1);
+  String url = settings.baseUrl;
   url += "/";
-  url += TRONBYT_DEVICE_ID;
+  url += settings.deviceId;
   url += "/next";
 
   // Allocated per fetch: WiFiClientSecure's TLS buffers (~40 KB) are only
@@ -101,8 +116,8 @@ AnimError tronbytFetch(TronbytImage *out) {
     }
     http.addHeader("X-Firmware-Version", FIRMWARE_VERSION);
     http.addHeader("X-Firmware-Type", FIRMWARE_TYPE);
-    if (strlen(TRONBYT_API_KEY) > 0) {
-      http.addHeader("Authorization", String("Bearer ") + TRONBYT_API_KEY);
+    if (settings.apiKey[0] != '\0') {
+      http.addHeader("Authorization", String("Bearer ") + settings.apiKey);
     }
     addTelemetryHeaders(http);
     const char *wanted[] = {"Tronbyt-Dwell-Secs", "Tronbyt-Brightness"};
@@ -149,4 +164,5 @@ AnimError tronbytFetch(TronbytImage *out) {
   }
   delete client;
   return result;
+#endif
 }

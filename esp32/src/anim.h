@@ -27,6 +27,8 @@ struct AnimSlot {
   uint16_t sourceWidth;
   uint16_t sourceHeight;
   uint32_t worstGetFrameMs;    // estimate from the integrity pass
+  uint32_t slowestFrameUs;     // slowest source frame in the integrity pass
+  uint32_t imageTag;           // gHealth.imagesReceived when it was checked
 };
 
 extern AnimSlot gAnim;
@@ -41,6 +43,66 @@ struct DecoderMem {
   volatile uint32_t minFree;       // lowest free heap seen during any decode (0 = none yet)
 };
 extern DecoderMem gDecoderMem;
+
+// ---- Out-of-memory retry and snapshot (0.4.0) ----
+// A decode whose libwebp allocation fails is retried (config.h OOM_RETRY_*)
+// before it is given up. Counters (exported in /status "images"):
+struct OomCounters {
+  volatile uint32_t events;       // decodes that hit out-of-memory (counted once, at the first failure)
+  volatile uint32_t retryOk;      // of those, decoded fine on a retry
+  volatile uint32_t retryFailed;  // of those, given up (also counted in decoder_no_memory)
+};
+extern OomCounters gOom;
+
+enum OomContext : uint8_t { OOM_CTX_NONE = 0, OOM_CTX_CHECK = 1, OOM_CTX_GET_FRAME = 2 };
+enum OomOutcome : uint8_t {
+  OOM_PENDING = 0,   // retrying right now
+  OOM_RETRY_OK = 1,
+  OOM_GAVE_UP = 2,   // all retries failed
+  OOM_NO_TIME = 3,   // GET_FRAME: another retry would not fit the SAMD51's timeout
+  OOM_ABORTED = 4,   // GET_FRAME: the image left the slot while waiting
+};
+
+// The first failure of the most recent out-of-memory event. Fixed struct,
+// written without allocating; /status "last_oom", serial "[oom]".
+struct OomSnapshot {
+  uint32_t event;          // gOom.events at this event (0 = none yet)
+  uint32_t uptimeS;
+  uint8_t context;         // OomContext
+  uint8_t outcome;         // OomOutcome
+  uint8_t retries;         // retries made
+  uint8_t rxActive;        // a WS binary message was arriving at the failure
+  uint32_t freeHeap;       // esp_get_free_heap_size() at the failed allocation
+  uint32_t largestBlock;   // heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), same moment
+  uint32_t freeBefore;     // free heap right before this decode's WebPAnimDecoderNew
+  uint32_t largestBefore;
+  uint32_t requestBytes;   // size libwebp asked for
+  uint32_t decoderBytes;   // heap libwebp held at the failure (this decode)
+  uint32_t image;          // images.received number of the image being decoded
+  uint32_t animId;         // GET_FRAME: anim id (0 in the check pass)
+  int16_t sourceFrame;     // source frame being decoded (-1 = WebPAnimDecoderNew)
+  int16_t keptIndex;       // GET_FRAME: kept frame requested (-1 in the check pass)
+  uint32_t webpBytes;      // size of the WebP being decoded
+  uint32_t rxBuffered;     // WS binary message (current, or last if none): bytes received
+  uint32_t rxTotal;        //   ... and announced by its frame headers
+  int32_t rxAgeMs;         //   ms since it started arriving (-1 = no message yet)
+  int32_t sockPending;     // unread bytes queued in lwIP for the socket (-1 = no socket)
+  uint32_t retryMs;        // first failure -> outcome
+};
+extern OomSnapshot gLastOom;
+
+// WebSocket receive progress, written by ws_client.cpp, read by the snapshot.
+struct RxProgress {
+  volatile uint8_t active;     // a binary message is being received
+  volatile uint32_t buffered;  // its bytes received so far
+  volatile uint32_t total;     // its length from the frame header(s)
+  volatile uint32_t startMs;   // millis() when it started arriving (0 = never)
+  volatile int sockFd;         // WS socket, -1 when not connected
+};
+extern RxProgress gRx;
+
+const char *oomContextName(uint8_t c);
+const char *oomOutcomeName(uint8_t o);
 
 // Allocate the WebP receive buffer (WEBP_BUFFER_BYTES, one block, at boot),
 // the two-frame RGB565 cache and the lock. Returns false if out of memory.

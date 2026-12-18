@@ -155,11 +155,12 @@ When the ESP32 can't read even the header of a request, it answers with type
 | 0x03 | `TL_GET_FRAME` | `TlFrameReq` {anim_id u32, index u16, reserved u16} | `TlFrameResp` {anim_id u32, index u16, duration_ms u16, pixels[4096]} |
 | 0x04 | `TL_RELEASE` | `TlReleaseReq` {anim_id u32} | none |
 | 0x05 | `TL_SKIP` | none | none (ESP32 drops the ready image and fetches a new one) |
+| 0x06 | `TL_SETUP` | `TlSetupReq` {action u8, reserved[3]} | `TlSetupResp` (32 B), see "Setup mode" |
 
 `TlStatusResp` reports:
 
 - `proto_version`
-- WiFi state (down/connecting/up)
+- WiFi state (0 down, 1 connecting, 2 up, 3 setup mode)
 - RSSI
 - `anim_state` (EMPTY / BUILDING / READY)
 - `anim_id`
@@ -186,6 +187,44 @@ Tronbyt as `X-M4-*` headers, the same names the relay used to log.
 Pixels are RGB565, little-endian, row-major, top-left first. That is the
 layout of `Adafruit_Protomatter::getBuffer()`, so they are copied into it
 directly.
+
+## Setup mode (ESP32 0.4.0+)
+
+An optional extension for the ESP32's WiFi setup portal. It adds one request
+type and one WiFi state and changes no existing struct, so
+`TL_PROTO_VERSION` stays 1 and old and new firmware still talk:
+
+- An ESP32 in setup mode reports `wifi_state = TL_WIFI_SETUP` (3) in
+  `TlStatusResp`, with `anim_state` EMPTY (it never offers images). SAMD51
+  firmware older than 0.4.0 treats 3 as "not up" (dim blue status screen).
+- `TL_SETUP` (0x06), payload `TlSetupReq`:
+
+  | `action` | Meaning |
+  |---|---|
+  | 0 `TL_SETUP_QUERY` | report only |
+  | 1 `TL_SETUP_ENTER` | restart into setup mode (no-op if already in it) |
+
+  Response `TlSetupResp`:
+
+  | Field | |
+  |---|---|
+  | `active` u8 | 1 while the portal runs |
+  | `reason` u8 | 0 none, 1 no WiFi configured, 2 configured network not joined within 3 min of boot, 3 requested with `TL_SETUP_ENTER` |
+  | `ap_secured` u8 | 1 if the access point has a password |
+  | reserved u8 | |
+  | `ap_ip` u32 | portal address (192.168.4.1), first octet in the lowest byte |
+  | `ap_name[24]` | NUL-terminated access point name, `Tronbyt-M4-XXXX` |
+
+  An ESP32 older than 0.4.0 answers `TL_ERR_TYPE`; the SAMD51 then stops
+  asking.
+- `TL_SETUP_ENTER` is answered `TL_OK` first; about 300 ms later the ESP32
+  restarts (`ESP.restart()`, with the request kept in RTC memory) and boots
+  into setup mode. The SAMD51 keeps sending ENTER until it gets `TL_OK` or
+  sees `TL_WIFI_SETUP`, for at most 60 s.
+- The SAMD51 sends ENTER when the UP or DOWN button is held from reset
+  through its panel self-test (~2 s). While the ESP32 reports
+  `TL_WIFI_SETUP`, the SAMD51 sends `TL_SETUP_QUERY` every 5 s and shows
+  "SETUP", the access point name and the portal address instead of content.
 
 ## Animation lifecycle
 
@@ -273,14 +312,18 @@ frame, and after 5 s it shows the status screen until the next image arrives.
 | 5 ESP32 resets with no success in between | SAMD51 | `NVIC_SystemReset()` |
 | SAMD51 hang anywhere | hardware WDT (~16 s) | chip reset |
 | Main loop alive but no panel update for 60 s | software watchdog | `NVIC_SystemReset()` |
-| WiFi down for 5 min | ESP32 | `ESP.restart()` |
+| WiFi down for 5 min (after it had joined) | ESP32 | `ESP.restart()` |
+| WiFi never joined within 3 min of boot | ESP32 (0.4.0+) | restart into setup mode; it retries the saved network once a minute while nobody is on the setup access point, and restarts into normal mode once it joins |
 | Tronbyt error / bad WebP | ESP32 | stay EMPTY, retry with backoff from 2 s doubling to 30 s; SAMD51 keeps playing the cache |
 
 ## Versioning
 
 `TL_PROTO_VERSION` (currently 1) is carried in both `TlStatusReq` and
 `TlStatusResp`. The SAMD51 doesn't pull images from an ESP32 that reports a
-different version. Any change to a payload struct must bump it.
+different version. Any change to a payload struct must bump it. New request
+types that an older peer can answer with `TL_ERR_TYPE` (such as `TL_SETUP`)
+and new enum values that older code treats as a harmless default (such as
+`TL_WIFI_SETUP`) do not.
 
 ## ESP32 ⇄ Tronbyt server
 
@@ -291,10 +334,11 @@ pulls over the TL link as described above.
 
 ### WebSocket (`TRONBYT_TRANSPORT_WS 1`, `esp32/src/ws_client.cpp`)
 
-Connection: `ws://{host}:{port}{prefix}/{device_id}/ws`, built from
-`TRONBYT_BASE_URL` (`https://` becomes `wss://`, verified against the ESP-IDF
-CA bundle). `Authorization: Bearer {TRONBYT_API_KEY}` is sent in the upgrade
-request when the key is non-empty. Anything but `101 Switching Protocols`
+Connection: `ws://{host}:{port}{prefix}/{device_id}/ws`, built from the
+Tronbyt base URL setting (`https://` becomes `wss://`, verified against the
+ESP-IDF CA bundle). `Authorization: Bearer {API key}` is sent in the upgrade
+request when the key is non-empty. Since 0.4.0 the base URL, device id and
+key come from NVS (setup portal), falling back to `secrets.h`. Anything but `101 Switching Protocols`
 is a failed connect.
 
 Server → ESP32, per image (Tronbyt `internal/server/websockets.go`):

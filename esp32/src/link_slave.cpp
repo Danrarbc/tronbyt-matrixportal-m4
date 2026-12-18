@@ -21,6 +21,7 @@
 #include "anim.h"
 #include "health.h"
 #include "config.h"
+#include "settings.h"
 #include "tbl_link.h"
 #include "tronbyt.h"
 
@@ -31,6 +32,8 @@ static_assert(PIN_READY >= 32 && PIN_READY < 40, "READY uses the GPIO32-39 regis
 LinkStatusSource gLinkStatus;
 volatile bool gSkipRequested = false;
 volatile uint32_t gPulledAnimId = 0;
+volatile bool gSetupRequested = false;
+volatile uint8_t gSetupReason = TL_SETUP_REASON_NONE;
 volatile uint32_t gLinkTransactions = 0;
 volatile uint32_t gLinkRxErrors = 0;
 volatile uint32_t gLinkSlowestFrameUs = 0;
@@ -168,6 +171,27 @@ static void handleRequest(size_t received) {
       gSkipRequested = true;
       respond(rtype, TL_OK, h.seq, nullptr, 0);
       return;
+
+    case TL_SETUP: {
+      if (h.len != sizeof(TlSetupReq)) {
+        respond(rtype, TL_ERR_LEN, h.seq, nullptr, 0);
+        return;
+      }
+      TlSetupReq req;
+      memcpy(&req, p, sizeof(req));
+      const bool active = gLinkStatus.wifiState == TL_WIFI_SETUP;
+      // Normal mode: loop() restarts into setup mode. Already there: no-op.
+      if (req.action == TL_SETUP_ENTER && !active) gSetupRequested = true;
+      TlSetupResp *r = (TlSetupResp *)(txBuf + TL_HEADER_BYTES);
+      memset(r, 0, sizeof(*r));
+      r->active = active ? 1 : 0;
+      r->reason = active ? gSetupReason : (uint8_t)TL_SETUP_REASON_NONE;
+      r->ap_secured = strlen(SETUP_AP_PASSWORD) >= 8 ? 1 : 0;
+      r->ap_ip = active ? (uint32_t)WiFi.softAPIP() : 0;
+      settingsApName(r->ap_name, sizeof(r->ap_name));
+      respond(rtype, TL_OK, h.seq, r, sizeof(*r));
+      return;
+    }
 
     default:
       respond(rtype, TL_ERR_TYPE, h.seq, nullptr, 0);

@@ -25,6 +25,9 @@ HealthStats gHealth;
 
 static WiFiServer gServer(HEALTH_HTTP_PORT);
 static bool gStarted = false;
+static const char *gConfigSource = "?";
+
+void healthSetConfigSource(const char *source) { gConfigSource = source; }
 
 static const char *resetReasonName(esp_reset_reason_t r) {
   switch (r) {
@@ -46,6 +49,28 @@ static uint32_t ageS(uint32_t sinceMs) {
   return sinceMs == 0 ? 0xFFFFFFFFu : (millis() - sinceMs) / 1000u;
 }
 
+// "last_oom": the first failure of the most recent out-of-memory event, or
+// null. Written by the loop or link task; a read during an event can mix
+// two events (rare, diagnostic only).
+static int buildOomJson(char *out, size_t cap) {
+  OomSnapshot o = gLastOom;  // struct copy
+  if (o.event == 0) return snprintf(out, cap, "null");
+  return snprintf(
+      out, cap,
+      "{\"event\":%u,\"uptime_s\":%u,\"context\":\"%s\",\"image\":%u,\"anim_id\":%u,"
+      "\"source_frame\":%d,\"kept_index\":%d,\"webp_bytes\":%u,"
+      "\"free_heap\":%u,\"largest_block\":%u,\"free_before\":%u,\"largest_before\":%u,"
+      "\"request_bytes\":%u,\"decoder_bytes\":%u,"
+      "\"ws_rx_active\":%s,\"ws_rx_buffered\":%u,\"ws_rx_total\":%u,\"ws_rx_age_ms\":%d,"
+      "\"socket_pending\":%d,\"retries\":%u,\"outcome\":\"%s\",\"retry_ms\":%u}",
+      (unsigned)o.event, (unsigned)o.uptimeS, oomContextName(o.context), (unsigned)o.image,
+      (unsigned)o.animId, (int)o.sourceFrame, (int)o.keptIndex, (unsigned)o.webpBytes,
+      (unsigned)o.freeHeap, (unsigned)o.largestBlock, (unsigned)o.freeBefore,
+      (unsigned)o.largestBefore, (unsigned)o.requestBytes, (unsigned)o.decoderBytes,
+      o.rxActive ? "true" : "false", (unsigned)o.rxBuffered, (unsigned)o.rxTotal, (int)o.rxAgeMs,
+      (int)o.sockPending, (unsigned)o.retries, oomOutcomeName(o.outcome), (unsigned)o.retryMs);
+}
+
 static int buildJson(char *out, size_t cap) {
   TlStatusReq t = gSamdTelemetry;  // struct copy; written by the link task
   bool samd = gSamdTelemetryValid;
@@ -54,9 +79,12 @@ static int buildJson(char *out, size_t cap) {
   long lastReady = gHealth.lastReadyMs ? (long)ageS(gHealth.lastReadyMs) : -1;
   long lastShown = gHealth.lastShownMs ? (long)ageS(gHealth.lastShownMs) : -1;
   long samdAge = gHealth.samdTelemetryMs ? (long)ageS(gHealth.samdTelemetryMs) : -1;
+  char oom[640];
+  int on = buildOomJson(oom, sizeof(oom));
+  if (on <= 0 || on >= (int)sizeof(oom)) snprintf(oom, sizeof(oom), "null");
   return snprintf(
       out, cap,
-      "{\"fw\":\"%s\",\"hostname\":\"%s\",\"transport\":\"%s\","
+      "{\"fw\":\"%s\",\"hostname\":\"%s\",\"transport\":\"%s\",\"config\":\"%s\","
       "\"esp32\":{\"uptime_s\":%u,\"reset_reason\":\"%s\",\"reset_reason_code\":%d,"
       "\"free_heap\":%u,\"min_free_heap\":%u,\"largest_block\":%u},"
       "\"wifi\":{\"rssi\":%d,\"ip\":\"%s\"},"
@@ -64,6 +92,7 @@ static int buildJson(char *out, size_t cap) {
       "\"images\":{\"received\":%u,\"ready\":%u,\"shown\":%u,\"decode_errors\":%u,"
       "\"oversize_skips\":%u,\"nomem_skips\":%u,\"too_slow_skips\":%u,"
       "\"frame_decode_errors\":%u,\"source_too_large\":%u,\"decoder_no_memory\":%u,\"fetch_fail\":%u,"
+      "\"oom_events\":%u,\"oom_retry_ok\":%u,\"oom_retry_failed\":%u,"
       "\"last_ready_age_s\":%ld,\"last_shown_age_s\":%ld,\"slot_state\":%u,"
       "\"last_error\":%u,\"last_http_status\":%d},"
       "\"link\":{\"transactions\":%u,\"rx_errors\":%u,\"slowest_frame_ms\":%u},"
@@ -71,8 +100,8 @@ static int buildJson(char *out, size_t cap) {
       "\"min_free\":%u},"
       "\"samd51\":{\"valid\":%s,\"telemetry_age_s\":%ld,\"uptime_s\":%u,"
       "\"reset_cause\":%u,\"resets\":%u,\"link_errors\":%u,\"esp_resets\":%u,"
-      "\"anims_shown\":%u,\"last_error\":%u}}\n",
-      FIRMWARE_VERSION, DEVICE_HOSTNAME, TRONBYT_TRANSPORT_WS ? "ws" : "next",
+      "\"anims_shown\":%u,\"last_error\":%u},\"last_oom\":%s}\n",
+      FIRMWARE_VERSION, DEVICE_HOSTNAME, TRONBYT_TRANSPORT_WS ? "ws" : "next", gConfigSource,
       (unsigned)(esp_timer_get_time() / 1000000ULL), resetReasonName(rr), (int)rr,
       (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
       (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
@@ -85,7 +114,8 @@ static int buildJson(char *out, size_t cap) {
       (unsigned)gHealth.imagesShown, (unsigned)gHealth.decodeErrors,
       (unsigned)gHealth.oversizeSkips, (unsigned)gHealth.noMemorySkips,
       (unsigned)gHealth.tooSlowSkips, (unsigned)gHealth.frameDecodeErrors,
-      (unsigned)gHealth.sourceTooLarge, (unsigned)gHealth.decoderNoMemory, (unsigned)gLinkStatus.fetchFail, lastReady, lastShown, (unsigned)gAnim.state,
+      (unsigned)gHealth.sourceTooLarge, (unsigned)gHealth.decoderNoMemory, (unsigned)gLinkStatus.fetchFail,
+      (unsigned)gOom.events, (unsigned)gOom.retryOk, (unsigned)gOom.retryFailed, lastReady, lastShown, (unsigned)gAnim.state,
       (unsigned)gLinkStatus.lastError, (int)gLastHttpStatus,
       (unsigned)gLinkTransactions, (unsigned)gLinkRxErrors,
       (unsigned)((gLinkSlowestFrameUs + 999) / 1000),
@@ -93,7 +123,7 @@ static int buildJson(char *out, size_t cap) {
       (unsigned)gDecoderMem.largestAlloc, (unsigned)gDecoderMem.minFree,
       samd ? "true" : "false", samdAge, (unsigned)t.uptime_s,
       (unsigned)t.reset_cause, (unsigned)t.resets, (unsigned)t.link_errors,
-      (unsigned)t.esp_resets, (unsigned)t.anims_shown, (unsigned)t.last_error);
+      (unsigned)t.esp_resets, (unsigned)t.anims_shown, (unsigned)t.last_error, oom);
 }
 
 static void respond(WiFiClient &client, const char *status, const char *type,
@@ -144,7 +174,7 @@ void healthService(bool wifiUp) {
   }
   if (strncmp(line, "GET /status", 11) == 0 &&
       (line[11] == ' ' || line[11] == '?' || line[11] == '\0')) {
-    char body[1536];  // worst case ~1.2 KB with every counter at 10 digits
+    char body[2304];  // worst case ~1.9 KB with every counter at 10 digits and last_oom
     int n = buildJson(body, sizeof(body));
     if (n <= 0 || n >= (int)sizeof(body)) {
       respond(client, "500 Internal Server Error", "text/plain", "status too long\n");
