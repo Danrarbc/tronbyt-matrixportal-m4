@@ -88,6 +88,9 @@ struct OomSnapshot {
   int32_t rxAgeMs;         //   ms since it started arriving (-1 = no message yet)
   int32_t sockPending;     // unread bytes queued in lwIP for the socket (-1 = no socket)
   uint32_t retryMs;        // first failure -> outcome
+  int32_t wifiBytes;       // packet buffers the WiFi driver held at the failure (memwatch.h)
+  int32_t wifiBlocks;      //   ... how many
+  int32_t lwipBytes;       // heap lwIP held at the failure
 };
 extern OomSnapshot gLastOom;
 

@@ -10,3 +10,6 @@ void wsConfigure(const char *baseUrl, const char *deviceId, const char *apiKey);
 // Returns quickly (at most ~100 ms of reading, plus one decode when an image
 // has just completed). No-op while WiFi is down.
 void wsService(bool wifiUp);
+
+// Close the connection and free its buffers; wsService() reconnects later.
+void wsClose(const char *why);

@@ -21,6 +21,12 @@ class LinkMaster {
   // Hold the ESP32 in reset, then let it boot the application (GPIO0 high).
   void resetEsp32();
 
+  // The ESP32 is about to restart (or stall) on purpose: until `ms` from
+  // now, failures count as plannedErrors instead of errors.
+  void expectRestart(uint32_t ms);
+  void restartDone() { graceMs_ = 0; }
+  bool restartExpected() const;
+
   // One request -> response round trip (two transactions), with retries.
   // On LINK_OK the response payload is copied into `resp` (up to respMax
   // bytes) and *respLen is set.
@@ -35,6 +41,7 @@ class LinkMaster {
 
   uint8_t lastStatus = TL_OK;  // status byte of the last LINK_REMOTE_ERROR
   uint32_t errors = 0;         // failed exchanges since boot
+  uint32_t plannedErrors = 0;  // failed exchanges while a restart was expected
   uint32_t missedLow = 0;      // times READY's low pulse was not seen
 
  private:
@@ -45,6 +52,10 @@ class LinkMaster {
   LinkResult checkResponse(uint16_t seq, uint8_t type, const uint8_t **payload,
                            uint16_t *len);
 
+  void noteError();
+
+  uint32_t graceSinceMs_ = 0;
+  uint32_t graceMs_ = 0;
   uint16_t seq_ = 0;
   // Word-aligned for the SAMD51 DMA.
   alignas(4) uint8_t txBuf_[TL_XFER_BYTES];

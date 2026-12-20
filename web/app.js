@@ -185,13 +185,11 @@ async function localFile(input, what) {
   return { name: f.name, bytes };
 }
 
-// Both ESP32 images start with the image magic 0xE9: the merged image at
-// 0x1000 (after the padding before the bootloader), the app image at 0.
-function checkEspImage(bytes, addr) {
-  if (addr === 0x0 && !(bytes.length > 0x1000 && bytes[0x1000] === 0xe9)) {
+// The merged image has the bootloader (image magic 0xE9) at 0x1000.
+function checkEspImage(bytes) {
+  if (!(bytes.length > 0x10000 && bytes[0x1000] === 0xe9)) {
     throw new Error("this does not look like a merged ESP32 image for 0x0");
   }
-  if (addr === 0x10000 && bytes[0] !== 0xe9) throw new Error("this does not look like an ESP32 application image");
 }
 
 // ---- user port selection (needs a click: Web Serial permission) -------------
@@ -299,7 +297,7 @@ async function install() {
     const local = $("uselocal").checked;
     const replace = $("replace").checked;
     const settings = collectSettings(); // synchronous: keeps the click's user activation
-    if (steps.espApp && !replace && settings) {
+    if (steps.espKeep && !replace && settings) {
       log("settings are filled in but not written: tick \"Replace the saved settings\" to write them", "warn");
     }
 
@@ -313,28 +311,24 @@ async function install() {
     const uf2 = steps.samd ? (local ? await localFile($("samdfile"), "display firmware (.uf2)") : await builtIn("samd51")) : null;
     if (uf2) parseUf2(uf2.bytes);
     let merged = null;
-    let app = null;
-    if (steps.espMerged) {
+    if (steps.espMerged || steps.espKeep) {
       merged = local ? await localFile($("espfile"), "ESP32 merged image (.bin)") : await builtIn("esp32");
-      checkEspImage(merged.bytes, 0x0);
-    } else if (steps.espApp) {
-      app = local ? await localFile($("appfile"), "ESP32 application image (.bin)") : await builtIn("esp32_app");
-      checkEspImage(app.bytes, 0x10000);
+      checkEspImage(merged.bytes);
     }
     const { fileArray, notes } = buildEspFiles({
       mode, settings, replace, manifest,
       merged: merged && merged.bytes,
-      app: app && app.bytes,
     });
     notes.forEach((n) => log(n));
-    if (steps.espMerged || (steps.espApp && replace)) log(`settings: ${describeSettings(settings)}`);
+    if (steps.espMerged || (steps.espKeep && replace)) log(`settings: ${describeSettings(settings)}`);
 
     if (steps.samd) await flashSamd(port, uf2);
     else if (pid !== PID_APP) throw new Error("for an ESP32-only update the display firmware must be running (choose a full install)");
     if (fileArray) await flashEsp(steps.samd ? null : port, fileArray);
     clearSecrets();
     progress("done", 1, 1);
-    log(settings || !steps.espMerged ? "Done." : "Done. The board starts its setup portal (SETUP on the panel).", "ok");
+    const portal = (steps.espMerged || (steps.espKeep && replace)) && !(settings && settings.ssid && settings.url);
+    log(portal ? "Done. The board starts its setup portal (SETUP on the panel)." : "Done.", "ok");
   } catch (e) {
     log(`Error: ${e && e.message ? e.message : e}`, "err");
   } finally {
@@ -344,7 +338,8 @@ async function install() {
 
 const MODE_HELP = {
   full: "Writes the display firmware and the complete ESP32 firmware. Saved settings are replaced by the ones below (or none).",
-  "esp-app": "Writes only the ESP32 application; needs this display firmware already on the board. Settings are kept unless you tick Replace.",
+  update: "Writes the display firmware and the ESP32 firmware. The saved WiFi and server settings are kept unless you tick Replace.",
+  "esp-app": "Writes only the ESP32 firmware; needs this display firmware already on the board. Settings are kept unless you tick Replace.",
   samd: "Writes only the display firmware. The ESP32 and its saved settings are not touched.",
   "esp-full": "Writes the complete ESP32 firmware; needs this display firmware already on the board. Saved settings are replaced by the ones below (or none).",
 };
@@ -356,10 +351,10 @@ function summarize() {
   const box = $("summarybox");
   let text;
   let warn = false;
-  if (steps.samd && !steps.espMerged) {
+  if (steps.samd && !steps.espMerged && !steps.espKeep) {
     text = "Only the display firmware will be written; the ESP32 and its saved settings stay as they are.";
-  } else if (steps.espApp && !$("replace").checked) {
-    text = "The ESP32 firmware will be updated; the saved WiFi and server settings are kept.";
+  } else if (steps.espKeep && !$("replace").checked) {
+    text = `${steps.samd ? "Both chips" : "The ESP32 firmware"} will be updated; the saved WiFi and server settings are kept.`;
   } else {
     let s;
     try {
@@ -370,7 +365,7 @@ function summarize() {
       warn = true;
     }
     if (s === null) {
-      text = steps.espApp
+      text = steps.espKeep
         ? "Saved settings will be erased: the board starts the setup network Tronbyt-M4-XXXX and shows SETUP."
         : "No settings: the board starts the setup network Tronbyt-M4-XXXX and shows SETUP; join it with your phone to set it up.";
     } else if (s) {
@@ -380,8 +375,7 @@ function summarize() {
       if (wifi && server) text = `WiFi and server${key} will be written; the board starts straight into Tronbyt.`;
       else if (server) text = `Server${key} will be written; the board starts the setup network Tronbyt-M4-XXXX and asks only for WiFi.`;
       else {
-        text = `WiFi${key} will be written but no server: the board joins WiFi and waits. Add the Tronbyt device URL, or hold UP at reset later to open the setup network.`;
-        warn = true;
+        text = `WiFi${key} will be written but no server: the board starts the setup network Tronbyt-M4-XXXX and asks only for the Tronbyt device URL.`;
       }
     }
   }
@@ -392,11 +386,10 @@ function summarize() {
 function updateModeUi() {
   const mode = $("mode").value;
   const steps = modeSteps(mode);
-  $("replacebox").hidden = !steps.espApp;
-  $("settings").hidden = !(steps.espMerged || steps.espApp);
+  $("replacebox").hidden = !steps.espKeep;
+  $("settings").hidden = !(steps.espMerged || steps.espKeep);
   $("samdfilebox").hidden = !steps.samd;
-  $("espfilebox").hidden = !steps.espMerged;
-  $("appfilebox").hidden = !steps.espApp;
+  $("espfilebox").hidden = !(steps.espMerged || steps.espKeep);
   $("modehelp").textContent = MODE_HELP[mode] || "";
   summarize();
 }

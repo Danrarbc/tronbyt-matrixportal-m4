@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fw_version.h"
 #include "tbl_link.h"
 
 // ---- Panel (same meaning as firmware/arduino secrets.h) ----
@@ -45,6 +46,24 @@
 // Give up and reset the whole board after this many ESP32 resets in a row
 // without one successful exchange in between.
 #define ESP_RESETS_BEFORE_BOARD_RESET 5
+
+// A planned ESP32 restart (it announces TL_WIFI_RESTARTING, or we pulsed its
+// reset line): link failures within this time are expected. They are counted
+// separately, and do not lead to an ESP32 reset. Ends early once the
+// restarted ESP32 answers.
+#define ESP_RESTART_GRACE_MS 10000UL
+// While the ESP32 updates itself its answers stall during flash erases. Each
+// answered status poll renews this, so an ESP32 that dies mid-update is
+// still noticed.
+#define ESP_UPDATE_GRACE_MS 15000UL
+
+// ---- Display firmware update from the ESP32 (fw_update.cpp) ----
+#define FW_CHECK_FIRST_MS 8000UL     // after the ESP32's first answer
+#define FW_CHECK_INTERVAL_MS 30000UL
+// Give up after this many failed downloads since boot, and after this many
+// installs (counted across resets) that did not raise our build number.
+#define FW_MAX_STAGE_FAILS 3
+#define FW_MAX_APPLIES 2
 
 // Mark content as stale (one dim red pixel, bottom-right) when no new image
 // has arrived for this long; Tronbyt dwell is at most 60 s.

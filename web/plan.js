@@ -1,20 +1,21 @@
 // What gets written to the ESP32 for each installer mode. Pure functions,
 // tested in tests.html.
 //
-// modes: "full" (display + merged ESP32), "esp-app" (ESP32 app only at
-// 0x10000), "esp-full" (merged ESP32 only), "samd" (display only).
+// modes: "full" (display + merged ESP32), "update" (display + ESP32, saved
+// settings kept), "esp-app" (ESP32 only, saved settings kept), "esp-full"
+// (merged ESP32 only), "samd" (display only).
 
 import { buildSettingsNvs, findPartition } from "./nvs.js";
 
-// The "nvs" entry of huge_app.csv, which the airlift build uses; only a
+// The "nvs" entry of the partition table (the same in every release); only a
 // fallback when neither a merged image nor the manifest says otherwise.
 export const DEFAULT_NVS = { offset: 0x9000, size: 0x5000 };
 
 export function modeSteps(mode) {
   return {
-    samd: mode === "full" || mode === "samd",
+    samd: mode === "full" || mode === "update" || mode === "samd",
     espMerged: mode === "full" || mode === "esp-full",
-    espApp: mode === "esp-app",
+    espKeep: mode === "update" || mode === "esp-app",
   };
 }
 
@@ -33,9 +34,13 @@ export function nvsLocation(merged, manifest) {
 //  - merged install: settings (if any) are placed into the merged image's
 //    NVS area, which the image fills with 0xFF; one write, no overlap.
 //    Without settings the merged image is written unchanged.
-//  - app-only: NVS is left alone unless `replace`; then the settings image
-//    (or an erased one if nothing is filled in) is written as well.
-export function buildEspFiles({ mode, settings, replace, merged, app, manifest }) {
+//  - keeping settings: the merged image in two pieces, around the NVS area.
+//    Not just the application: 0.5.0 changed the partition table (two OTA
+//    slots), and the OTA data area must be reset, or a board that last
+//    updated over the air would go on booting its other slot.
+//    With `replace` the settings image (or an erased one if nothing is
+//    filled in) is written in between.
+export function buildEspFiles({ mode, settings, replace, merged, manifest }) {
   const steps = modeSteps(mode);
   const notes = [];
   if (steps.espMerged) {
@@ -51,18 +56,22 @@ export function buildEspFiles({ mode, settings, replace, merged, app, manifest }
     notes.push(`settings go into NVS at 0x${nvs.offset.toString(16)} (${nvs.size} bytes)`);
     return { fileArray: [{ data: out, address: 0x0 }], notes };
   }
-  if (steps.espApp) {
-    if (!app) throw new Error("ESP32 application image missing");
-    const fileArray = [];
+  if (steps.espKeep) {
+    if (!merged) throw new Error("merged ESP32 image missing");
+    const nvs = nvsLocation(merged, manifest);
+    const end = nvs.offset + nvs.size;
+    if (nvs.offset % 4096 || nvs.size % 4096 || merged.length <= end) {
+      throw new Error("the merged image does not cover everything around the nvs partition");
+    }
+    const fileArray = [{ data: merged.slice(0, nvs.offset), address: 0x0 }];
     if (replace) {
-      const nvs = nvsLocation(null, manifest);
       const image = settings ? buildSettingsNvs(settings, nvs.size) : new Uint8Array(nvs.size).fill(0xff);
       fileArray.push({ data: image, address: nvs.offset });
       notes.push(`replacing saved settings at 0x${nvs.offset.toString(16)}${settings ? "" : " (erased)"}`);
     } else {
       notes.push("saved settings are kept");
     }
-    fileArray.push({ data: app, address: 0x10000 });
+    fileArray.push({ data: merged.slice(end), address: end });
     return { fileArray, notes };
   }
   return { fileArray: null, notes };

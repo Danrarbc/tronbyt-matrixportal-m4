@@ -43,6 +43,7 @@
 #include "anim.h"
 #include "health.h"
 #include "link_slave.h"
+#include "ota.h"
 #include "pipeline.h"
 #include "settings.h"
 
@@ -315,6 +316,9 @@ static void handleText() {
     // "interrupt" signal), so this shows within <= one dwell, not instantly.
     Serial.println("[ws] immediate: image will show at the end of the current dwell");
   }
+  char otaUrl[WS_TEXT_MAX];
+  jsonString(gText, "ota_url", otaUrl, sizeof(otaUrl));
+  if (otaUrl[0]) otaRequest(otaUrl);  // loop() runs it
   char status[16];
   jsonString(gText, "status", status, sizeof(status));
   if (strcmp(status, "error") == 0) {
@@ -621,9 +625,17 @@ void wsService(bool wifiUp) {
   }
 }
 
+void wsClose(const char *why) {
+  if (gConnected) disconnect(why);
+  if (gWs) esp_transport_destroy(gWs);
+  if (gBase) esp_transport_destroy(gBase);
+  gWs = gBase = nullptr;
+}
+
 #else  // !TRONBYT_TRANSPORT_WS
 
 void wsConfigure(const char *, const char *, const char *) {}
 void wsService(bool) {}
+void wsClose(const char *) {}
 
 #endif

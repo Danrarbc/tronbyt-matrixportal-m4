@@ -11,10 +11,10 @@
 // Either way it is ready long before the current dwell ends.
 //
 // Setup mode (0.4.0, portal.cpp) replaces all of that when no WiFi network
-// is configured, when the configured one was not joined within
-// SETUP_AFTER_JOIN_FAIL_MS of boot, or when the SAMD51 asks for it (button
-// held at boot). Mode switches always go through a restart, so normal mode
-// never carries portal objects and setup mode never carries the WebSocket.
+// or no Tronbyt server is configured, when the configured network was not
+// joined within SETUP_AFTER_JOIN_FAIL_MS of boot, or when the SAMD51 asks
+// for it (button held at boot). Mode switches always go through a restart,
+// so normal mode never carries portal objects and setup mode never carries the WebSocket.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -26,8 +26,10 @@
 #include "config.h"
 #include "health.h"
 #include "link_slave.h"
+#include "ota.h"
 #include "pipeline.h"
 #include "portal.h"
+#include "restart.h"
 #include "settings.h"
 #include "tronbyt.h"
 #include "ws_client.h"
@@ -104,9 +106,7 @@ static void serviceWifi() {
     portalRestartInto(TL_SETUP_REASON_JOIN_FAILED);
   }
   if (now - wifiDownSinceMs > WIFI_RESTART_AFTER_MS) {
-    Serial.println("[wifi] down too long, restarting ESP32");
-    delay(100);
-    ESP.restart();
+    plannedRestart("WiFi down too long");
   }
 }
 
@@ -193,6 +193,12 @@ void setup() {
   settingsLoad(&settings);
   if (setupReason == TL_SETUP_REASON_NONE && settings.ssid[0] == '\0') {
     setupReason = TL_SETUP_REASON_NO_CONFIG;
+  } else if (setupReason == TL_SETUP_REASON_NONE &&
+             (settings.baseUrl[0] == '\0' || settings.deviceId[0] == '\0')) {
+    // WiFi alone is no use. The portal opens on our own access point, as
+    // always, with the saved network filled in (0.5.0; 0.4.0 joined WiFi and
+    // waited forever).
+    setupReason = TL_SETUP_REASON_NO_SERVER;
   }
   Serial.printf("[boot] settings: %s; WiFi \"%s\"; Tronbyt %s, device %s, API key %s\n",
                 settingsSource(&settings), settings.ssid,
@@ -244,6 +250,16 @@ void loop() {
   }
   serviceWifi();
   uint32_t now = millis();
+
+#if TRONBYT_TRANSPORT_WS
+  otaService(gHealth.wsConnected, gSamdTelemetryValid);
+#else
+  otaService(gLinkStatus.fetchOk > 0, gSamdTelemetryValid);
+#endif
+  if (otaRequested() && gLinkStatus.wifiState == TL_WIFI_UP) {
+    wsClose("firmware update");
+    otaRun();  // restarts on success
+  }
 
   healthService(gLinkStatus.wifiState == TL_WIFI_UP);
 

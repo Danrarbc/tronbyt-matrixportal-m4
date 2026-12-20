@@ -19,6 +19,8 @@
 #include "anim.h"
 #include "config.h"
 #include "link_slave.h"
+#include "memwatch.h"
+#include "ota.h"
 #include "tronbyt.h"
 
 HealthStats gHealth;
@@ -61,12 +63,14 @@ static int buildOomJson(char *out, size_t cap) {
       "\"source_frame\":%d,\"kept_index\":%d,\"webp_bytes\":%u,"
       "\"free_heap\":%u,\"largest_block\":%u,\"free_before\":%u,\"largest_before\":%u,"
       "\"request_bytes\":%u,\"decoder_bytes\":%u,"
+      "\"wifi_bytes\":%d,\"wifi_blocks\":%d,\"lwip_bytes\":%d,"
       "\"ws_rx_active\":%s,\"ws_rx_buffered\":%u,\"ws_rx_total\":%u,\"ws_rx_age_ms\":%d,"
       "\"socket_pending\":%d,\"retries\":%u,\"outcome\":\"%s\",\"retry_ms\":%u}",
       (unsigned)o.event, (unsigned)o.uptimeS, oomContextName(o.context), (unsigned)o.image,
       (unsigned)o.animId, (int)o.sourceFrame, (int)o.keptIndex, (unsigned)o.webpBytes,
       (unsigned)o.freeHeap, (unsigned)o.largestBlock, (unsigned)o.freeBefore,
       (unsigned)o.largestBefore, (unsigned)o.requestBytes, (unsigned)o.decoderBytes,
+      (int)o.wifiBytes, (int)o.wifiBlocks, (int)o.lwipBytes,
       o.rxActive ? "true" : "false", (unsigned)o.rxBuffered, (unsigned)o.rxTotal, (int)o.rxAgeMs,
       (int)o.sockPending, (unsigned)o.retries, oomOutcomeName(o.outcome), (unsigned)o.retryMs);
 }
@@ -79,7 +83,10 @@ static int buildJson(char *out, size_t cap) {
   long lastReady = gHealth.lastReadyMs ? (long)ageS(gHealth.lastReadyMs) : -1;
   long lastShown = gHealth.lastShownMs ? (long)ageS(gHealth.lastShownMs) : -1;
   long samdAge = gHealth.samdTelemetryMs ? (long)ageS(gHealth.samdTelemetryMs) : -1;
-  char oom[640];
+  char ota[256];
+  int tn = otaBuildJson(ota, sizeof(ota));
+  if (tn <= 0 || tn >= (int)sizeof(ota)) snprintf(ota, sizeof(ota), "null");
+  char oom[760];
   int on = buildOomJson(oom, sizeof(oom));
   if (on <= 0 || on >= (int)sizeof(oom)) snprintf(oom, sizeof(oom), "null");
   return snprintf(
@@ -98,6 +105,9 @@ static int buildJson(char *out, size_t cap) {
       "\"link\":{\"transactions\":%u,\"rx_errors\":%u,\"slowest_frame_ms\":%u},"
       "\"decoder\":{\"last_peak\":%u,\"max_peak\":%u,\"largest_alloc\":%u,"
       "\"min_free\":%u},"
+      "\"mem\":{\"wifi\":%d,\"wifi_blocks\":%d,\"wifi_peak\":%d,\"lwip\":%d,\"lwip_peak\":%d,"
+      "\"rx_limit\":%d,\"low\":{\"free\":%u,\"decoder\":%u,\"wifi\":%d,\"lwip\":%d}},"
+      "\"ota\":%s,"
       "\"samd51\":{\"valid\":%s,\"telemetry_age_s\":%ld,\"uptime_s\":%u,"
       "\"reset_cause\":%u,\"resets\":%u,\"link_errors\":%u,\"esp_resets\":%u,"
       "\"anims_shown\":%u,\"last_error\":%u},\"last_oom\":%s}\n",
@@ -121,6 +131,9 @@ static int buildJson(char *out, size_t cap) {
       (unsigned)((gLinkSlowestFrameUs + 999) / 1000),
       (unsigned)gDecoderMem.lastPeak, (unsigned)gDecoderMem.maxPeak,
       (unsigned)gDecoderMem.largestAlloc, (unsigned)gDecoderMem.minFree,
+      (int)gMem.wifiBytes, (int)gMem.wifiBlocks, (int)gMem.wifiPeakBytes, (int)gMem.lwipBytes,
+      (int)gMem.lwipPeakBytes, gMem.rxBufferLimit, (unsigned)gMem.lowFree,
+      (unsigned)gMem.lowDecoder, (int)gMem.lowWifi, (int)gMem.lowLwip, ota,
       samd ? "true" : "false", samdAge, (unsigned)t.uptime_s,
       (unsigned)t.reset_cause, (unsigned)t.resets, (unsigned)t.link_errors,
       (unsigned)t.esp_resets, (unsigned)t.anims_shown, (unsigned)t.last_error, oom);
@@ -174,7 +187,7 @@ void healthService(bool wifiUp) {
   }
   if (strncmp(line, "GET /status", 11) == 0 &&
       (line[11] == ' ' || line[11] == '?' || line[11] == '\0')) {
-    char body[2304];  // worst case ~1.9 KB with every counter at 10 digits and last_oom
+    char body[3072];  // worst case ~2.6 KB with every counter at 10 digits, ota and last_oom
     int n = buildJson(body, sizeof(body));
     if (n <= 0 || n >= (int)sizeof(body)) {
       respond(client, "500 Internal Server Error", "text/plain", "status too long\n");

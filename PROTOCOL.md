@@ -230,6 +230,33 @@ type and one WiFi state and changes no existing struct, so
   `TL_WIFI_SETUP`, the SAMD51 sends `TL_SETUP_QUERY` every 5 s and shows
   "SETUP", the access point name and the portal address instead of content.
 
+## Planned restarts and firmware updates (0.5.0+)
+
+`wifi_state` has two more values. Older SAMD51 firmware treats both as "not
+up" and keeps playing.
+
+- `TL_WIFI_RESTARTING` (5): the ESP32 restarts on purpose in under a second
+  (it reports this for 700 ms, over two status polls). For up to 10 s, or
+  until the ESP32 answers with a lower uptime, the SAMD51 counts failed
+  exchanges separately and does not reset the ESP32. The same applies after
+  the SAMD51 itself pulsed the reset line.
+- `TL_WIFI_UPDATING` (4): the ESP32 is writing its own update. Flash erases
+  stall its answers; each status answer extends the same tolerance by 15 s.
+
+Two optional requests; an older ESP32 answers `TL_ERR_TYPE`:
+
+| Request | Payload | Response |
+|---|---|---|
+| `TL_FW_INFO` (0x07) | none | `TlFwInfoResp`: update progress in percent, and, if `TL_FW_AVAILABLE` is set, size, CRC32, build number and version of the SAMD51 image the ESP32 carries |
+| `TL_FW_READ` (0x08) | `TlFwReadReq`: offset, a multiple of 4096 | `TlFwReadResp`: up to 4096 bytes |
+
+The SAMD51 asks every 30 s and installs the image only if its build number
+is higher than its own. The ESP32 does not offer it while it is on probation
+after its own update, so a rollback never leaves mismatched chips. No
+existing struct changed: `TL_PROTO_VERSION` stays 1.
+
+`TlSetupResp.reason` can also be `TL_SETUP_REASON_NO_SERVER` (4).
+
 ## Animation lifecycle
 
 The ESP32 holds **one** animation slot. It has three states:

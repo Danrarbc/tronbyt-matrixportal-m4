@@ -25,6 +25,7 @@
 #include "config.h"
 #include "link_slave.h"
 #include "pipeline.h"
+#include "restart.h"
 #include "tbl_link.h"
 
 // ---- boot request (survives ESP.restart(), cleared on power-on / EN) ----
@@ -37,17 +38,14 @@ uint8_t portalTakeBootRequest() {
   if (esp_reset_reason() != ESP_RST_SW) return TL_SETUP_REASON_NONE;
   if ((v & 0xFFFFFF00u) != BOOT_REQUEST_MAGIC) return TL_SETUP_REASON_NONE;
   uint8_t r = (uint8_t)(v & 0xFFu);
-  if (r < TL_SETUP_REASON_NO_CONFIG || r > TL_SETUP_REASON_REQUESTED) return TL_SETUP_REASON_NONE;
+  if (r < TL_SETUP_REASON_NO_CONFIG || r > TL_SETUP_REASON_NO_SERVER) return TL_SETUP_REASON_NONE;
   return r;
 }
 
 void portalRestartInto(uint8_t reason) {
   gBootRequest = BOOT_REQUEST_MAGIC | reason;
   Serial.printf("[setup] restarting into setup mode (reason %u)\n", (unsigned)reason);
-  Serial.flush();
-  delay(100);
-  ESP.restart();
-  for (;;) {}
+  plannedRestart("setup mode");
 }
 
 // ---- portal state: all heap, created in portalRun() ----
@@ -79,6 +77,7 @@ static const char *reasonText(uint8_t r) {
     case TL_SETUP_REASON_NO_CONFIG: return "no WiFi network is configured yet";
     case TL_SETUP_REASON_JOIN_FAILED: return "the saved WiFi network could not be joined for 3 minutes (still retrying once a minute)";
     case TL_SETUP_REASON_REQUESTED: return "setup was requested with the button";
+    case TL_SETUP_REASON_NO_SERVER: return "the Tronbyt server is not configured yet";
     default: return "setup mode";
   }
 }
@@ -495,8 +494,13 @@ void portalRun(uint8_t reason, const Settings &current) {
   P->web.begin();
   logHeap("setup mode");
 
-  const bool retrySta = reason == TL_SETUP_REASON_JOIN_FAILED && P->cur.ssid[0] != '\0';
-  const bool idleExit = reason == TL_SETUP_REASON_REQUESTED && P->cur.ssid[0] != '\0';
+  // Leaving setup mode by itself only makes sense with complete settings.
+  // Without a server, normal mode would come straight back here: joining the
+  // saved network again would loop.
+  const bool complete =
+      P->cur.ssid[0] != '\0' && P->cur.baseUrl[0] != '\0' && P->cur.deviceId[0] != '\0';
+  const bool retrySta = reason == TL_SETUP_REASON_JOIN_FAILED && complete;
+  const bool idleExit = reason == TL_SETUP_REASON_REQUESTED && complete;
   uint32_t lastClientMs = millis();
   P->lastStaAttemptMs = millis();
   uint32_t lastLogMs = millis();
@@ -509,18 +513,13 @@ void portalRun(uint8_t reason, const Settings &current) {
     if (stations > 0) lastClientMs = now;
 
     if (P->restartAtMs != 0 && (int32_t)(now - P->restartAtMs) >= 0) {
-      Serial.println("[setup] restarting");
-      Serial.flush();
-      delay(100);
-      ESP.restart();
+      plannedRestart("settings changed");
     }
 
     if (retrySta) {
       if (WiFi.status() == WL_CONNECTED) {
-        Serial.printf("[setup] joined \"%s\" again; restarting into normal mode\n", P->cur.ssid);
-        Serial.flush();
-        delay(100);
-        ESP.restart();
+        Serial.printf("[setup] joined \"%s\" again\n", P->cur.ssid);
+        plannedRestart("back to normal mode");
       }
       if (P->staAttempt && now - P->staAttemptStartMs > SETUP_STA_ATTEMPT_MS) {
         WiFi.disconnect();
@@ -539,10 +538,7 @@ void portalRun(uint8_t reason, const Settings &current) {
     }
 
     if (idleExit && P->restartAtMs == 0 && now - lastClientMs > SETUP_IDLE_EXIT_MS) {
-      Serial.println("[setup] nobody connected for 10 min; back to normal mode");
-      Serial.flush();
-      delay(100);
-      ESP.restart();
+      plannedRestart("nobody used setup for 10 min");
     }
 
     if (now - lastLogMs > 60000) {

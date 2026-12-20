@@ -21,6 +21,8 @@
 #include "anim.h"
 #include "health.h"
 #include "config.h"
+#include "ota.h"
+#include "samd_image.h"
 #include "settings.h"
 #include "tbl_link.h"
 #include "tronbyt.h"
@@ -189,6 +191,46 @@ static void handleRequest(size_t received) {
       r->ap_secured = strlen(SETUP_AP_PASSWORD) >= 8 ? 1 : 0;
       r->ap_ip = active ? (uint32_t)WiFi.softAPIP() : 0;
       settingsApName(r->ap_name, sizeof(r->ap_name));
+      respond(rtype, TL_OK, h.seq, r, sizeof(*r));
+      return;
+    }
+
+    case TL_FW_INFO: {
+      TlFwInfoResp *r = (TlFwInfoResp *)(txBuf + TL_HEADER_BYTES);
+      memset(r, 0, sizeof(*r));
+      r->update_percent = gOtaPercent;
+      // Not while this application is on probation: if it is rolled back, the
+      // SAMD51 must still match the previous one.
+      if (samdImageSize() > 0 && !otaOnProbation()) {
+        r->flags = TL_FW_AVAILABLE;
+        r->size = samdImageSize();
+        r->crc32 = samdImageCrc();
+        r->build = FW_BUILD;
+        snprintf(r->version, sizeof(r->version), "%s", FW_VERSION);
+      }
+      respond(rtype, TL_OK, h.seq, r, sizeof(*r));
+      return;
+    }
+
+    case TL_FW_READ: {
+      if (h.len != sizeof(TlFwReadReq)) {
+        respond(rtype, TL_ERR_LEN, h.seq, nullptr, 0);
+        return;
+      }
+      TlFwReadReq req;
+      memcpy(&req, p, sizeof(req));
+      const size_t size = samdImageSize();
+      if (req.offset >= size || req.offset % TL_FW_CHUNK_BYTES != 0) {
+        respond(rtype, TL_ERR_INDEX, h.seq, nullptr, 0);
+        return;
+      }
+      TlFwReadResp *r = (TlFwReadResp *)(txBuf + TL_HEADER_BYTES);
+      const size_t left = size - req.offset;
+      r->offset = req.offset;
+      r->len = (uint16_t)(left < TL_FW_CHUNK_BYTES ? left : TL_FW_CHUNK_BYTES);
+      r->reserved = 0;
+      memcpy(r->data, samdImageData() + req.offset, r->len);
+      memset(r->data + r->len, 0xFF, TL_FW_CHUNK_BYTES - r->len);
       respond(rtype, TL_OK, h.seq, r, sizeof(*r));
       return;
     }

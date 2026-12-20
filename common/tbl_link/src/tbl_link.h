@@ -39,6 +39,10 @@ enum TlType : uint8_t {
   // does not know it answers TL_ERR_TYPE; no existing struct changed, so
   // TL_PROTO_VERSION stays 1.
   TL_SETUP = 0x06,
+  // Optional extensions (0.5.0), answered with TL_ERR_TYPE by older ESP32
+  // firmware: the SAMD51 image carried by the ESP32, and update progress.
+  TL_FW_INFO = 0x07,
+  TL_FW_READ = 0x08,
   TL_RESPONSE_BIT = 0x80,
   // Sent by the ESP32 when it has nothing to answer (first transaction
   // after boot, or after a request it could not even frame-check).
@@ -72,6 +76,12 @@ enum TlWifiState : uint8_t {
   // 0.4.0: the ESP32 runs its WiFi setup portal (own access point), not
   // Tronbyt. Older SAMD51 firmware treats it like "not up".
   TL_WIFI_SETUP = 3,
+  // 0.5.0: the ESP32 is downloading its own update. It answers late or not
+  // at all while flash is being erased; do not reset it.
+  TL_WIFI_UPDATING = 4,
+  // 0.5.0: the ESP32 restarts on purpose within a second. Link failures
+  // until it is back are expected.
+  TL_WIFI_RESTARTING = 5,
 };
 
 // TlSetupReq.action
@@ -86,6 +96,7 @@ enum TlSetupReason : uint8_t {
   TL_SETUP_REASON_NO_CONFIG = 1,  // no WiFi network configured
   TL_SETUP_REASON_JOIN_FAILED = 2,// configured network not joined within 3 min
   TL_SETUP_REASON_REQUESTED = 3,  // SAMD51 sent TL_SETUP_ENTER (button at boot)
+  TL_SETUP_REASON_NO_SERVER = 4,  // 0.5.0: WiFi is set, the Tronbyt server or device id is not
 };
 
 #pragma pack(push, 1)
@@ -173,6 +184,34 @@ struct TlSetupResp {
   char ap_name[24];      // NUL-terminated access point name
 };
 
+// TlFwInfoResp.flags
+enum TlFwFlags : uint8_t {
+  TL_FW_AVAILABLE = 1,  // size/crc32/build/version describe a SAMD51 image
+};
+
+struct TlFwInfoResp {
+  uint8_t flags;           // TlFwFlags
+  uint8_t update_percent;  // progress while wifi_state is TL_WIFI_UPDATING
+  uint16_t reserved;
+  uint32_t size;           // bytes, to be placed at 0x4000
+  uint32_t crc32;          // tl_crc32 of the whole image
+  uint32_t build;          // FW_BUILD it was compiled with
+  char version[16];
+};
+
+#define TL_FW_CHUNK_BYTES 4096u
+
+struct TlFwReadReq {
+  uint32_t offset;         // multiple of TL_FW_CHUNK_BYTES
+};
+
+struct TlFwReadResp {
+  uint32_t offset;
+  uint16_t len;            // TL_FW_CHUNK_BYTES, less for the last chunk
+  uint16_t reserved;
+  uint8_t data[TL_FW_CHUNK_BYTES];
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(TlHeader) == TL_HEADER_BYTES, "header size");
@@ -181,6 +220,8 @@ static_assert(sizeof(TlStatusResp) <= TL_MAX_PAYLOAD, "status fits");
 static_assert(sizeof(TlAnimInfoResp) <= TL_MAX_PAYLOAD, "info fits");
 static_assert(sizeof(TlSetupReq) == 4, "setup req");
 static_assert(sizeof(TlSetupResp) == 32, "setup resp");
+static_assert(sizeof(TlFwInfoResp) == 32, "fw info resp");
+static_assert(sizeof(TlFwReadResp) <= TL_MAX_PAYLOAD, "firmware chunk fits");
 static_assert(TL_XFER_BYTES % 4 == 0, "ESP32 slave DMA needs multiples of 4");
 
 #ifdef __cplusplus

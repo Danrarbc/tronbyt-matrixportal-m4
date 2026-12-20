@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fw_version.h"
+
 // ---- Settings ----
 // Since 0.4.0 WiFi and Tronbyt settings come from NVS (written by the setup
 // portal, settings.cpp). secrets.h is an optional developer convenience: its
@@ -37,7 +39,7 @@
 #define TRONBYT_TRANSPORT_WS 1
 #endif
 
-#define FIRMWARE_VERSION "0.4.0+dual-chip"
+#define FIRMWARE_VERSION FW_VERSION "+dual-chip"
 #define FIRMWARE_TYPE "MatrixPortal-M4-DualChip"
 
 // ---- Pins: AirLift ESP32 side (adafruit/nina-fw boards/esp32/board.h) ----
@@ -126,6 +128,26 @@
 #define SETUP_AP_PASSWORD ""
 #endif
 #define SETUP_AP_CHANNEL 6
+
+// ---- WiFi receive buffers (memwatch.cpp) ----
+// The driver may hold this many received packets (~1.7 KB each) before it
+// drops some. The SDK default of 32 can take ~50 KB, and the 0.4.0 soak saw
+// ~45 KB outside the decoder vanish for a moment in each out-of-memory
+// event. 12 is ~20 KB, which fits next to the decoder's ~59 KB peak, and is
+// twice the block-ack window (6); one TCP connection never has more than 4
+// full packets in flight (5760 B window).
+#ifndef WIFI_DYNAMIC_RX_BUFFERS
+#define WIFI_DYNAMIC_RX_BUFFERS 12
+#endif
+
+// ---- Over-the-air update (ota.cpp) ----
+#define OTA_READ_TIMEOUT_MS 20000
+#define OTA_TOTAL_TIMEOUT_MS 600000u
+// A new version is confirmed once it has reached Tronbyt and the SAMD51,
+// but not before it has run this long...
+#define OTA_CONFIRM_MIN_MS 20000u
+// ...and is undone if it has not managed that by then.
+#define OTA_CONFIRM_TIMEOUT_MS 300000u
 
 // ---- Out-of-memory retry (anim.cpp) ----
 // When libwebp cannot allocate, wait and decode again instead of skipping:

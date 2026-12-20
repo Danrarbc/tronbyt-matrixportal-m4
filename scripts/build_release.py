@@ -9,12 +9,16 @@ compiled in:
 
   releases/<version>/tronbyt-m4-esp32-<version>.bin        ESP32 merged image, write at offset 0
                                                            (first install; erases saved settings)
-  releases/<version>/tronbyt-m4-esp32-app-<version>.bin    ESP32 application only, write at 0x10000
-                                                           (upgrade from 0.3.x+; keeps saved settings)
+  releases/<version>/tronbyt-m4-esp32-app-<version>.bin    ESP32 application with the SAMD51 firmware
+                                                           inside: the over-the-air update file for
+                                                           both chips (boards on 0.5.0+)
   releases/<version>/tronbyt-m4-samd51-<version>.uf2       SAMD51 display firmware with the built-in
                                                            ESP32 bridge (drag onto MATRIXBOOT)
   releases/<version>/tronbyt-m4-passthrough-<version>.uf2  standalone USB <-> ESP32 bridge (fallback)
   releases/<version>/SHA256SUMS
+
+--build N overrides FW_BUILD and writes to releases/<version>-build<N>/, to
+test an over-the-air update without changing the version.
 
 UF2: family 0x55114460 (SAMD51), base address 0x4000 (after the UF2
 bootloader), the same as `uf2conv.py -f 0x55114460 -b 0x4000`. If uf2conv.py
@@ -55,10 +59,10 @@ def run(cmd, env=None, cwd=ROOT):
 
 
 def firmware_version():
-    with open(os.path.join(ROOT, "esp32", "src", "config.h")) as handle:
-        match = re.search(r'#define\s+FIRMWARE_VERSION\s+"([^"+]+)', handle.read())
+    with open(os.path.join(ROOT, "common", "tbl_link", "src", "fw_version.h")) as handle:
+        match = re.search(r'#define\s+FW_VERSION\s+"([^"+]+)"', handle.read())
     if not match:
-        sys.exit("FIRMWARE_VERSION not found in esp32/src/config.h")
+        sys.exit("FW_VERSION not found in common/tbl_link/src/fw_version.h")
     return match.group(1)
 
 
@@ -160,19 +164,50 @@ def check_no_secrets(images):
     print("    none of them occurs in any image")
 
 
+def check_update_image(path, samd_bin):
+    """The app image must carry the marker ota.cpp looks for at its fixed
+    offset, fit an OTA slot, and contain the SAMD51 image unchanged."""
+    with open(path, "rb") as handle:
+        app = handle.read()
+    with open(samd_bin, "rb") as handle:
+        samd = handle.read()
+    if app[0] != 0xE9 or struct.unpack_from("<H", app, 12)[0] != 0:
+        sys.exit("%s is not an ESP32 application image" % path)
+    magic, build = struct.unpack_from("<II", app, 288)
+    if magic != 0x344D4254:
+        sys.exit("image marker missing at offset 288: boards would refuse this update")
+    kind, name = (app[at:at + n].split(b"\0")[0].decode() for at, n in ((296, 32), (328, 24)))
+    if len(app) > 0x1E0000:
+        sys.exit("application is larger than an OTA slot")
+    if samd not in app:
+        sys.exit("the SAMD51 image is not inside the application")
+    print("update image: %s %s build %d, %d bytes (%d%% of a slot), SAMD51 image %d bytes inside"
+          % (kind, name, build, len(app), len(app) * 100 // 0x1E0000, len(samd)))
+
+
 def main():
     version = firmware_version()
+    flags = "-DTRONBYT_NO_SECRETS"
+    if len(sys.argv) == 3 and sys.argv[1] == "--build":
+        build = int(sys.argv[2])
+        flags += " -DFW_BUILD=%d" % build
+        version += "-build%d" % build
+    elif len(sys.argv) != 1:
+        sys.exit(__doc__)
     out_dir = os.path.join(ROOT, "releases", version)
     os.makedirs(out_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="tronbyt-m4-release-")
     try:
         env = dict(os.environ)
-        env["PLATFORMIO_BUILD_FLAGS"] = "-DTRONBYT_NO_SECRETS"
+        env["PLATFORMIO_BUILD_FLAGS"] = flags
 
-        env["PLATFORMIO_BUILD_DIR"] = os.path.join(work, "esp32")
-        run(["pio", "run", "-d", "esp32", "-e", "airlift"], env=env)
+        # SAMD51 first: its image goes into the ESP32 application.
         env["PLATFORMIO_BUILD_DIR"] = os.path.join(work, "samd51")
         run(["pio", "run", "-d", "samd51", "-e", "matrixportal", "-e", "esp32_passthrough"], env=env)
+        samd_bin = os.path.join(work, "samd51", "matrixportal", "firmware.bin")
+        env["PLATFORMIO_BUILD_FLAGS"] = flags + " '-DTRONBYT_SAMD_IMAGE=\"%s\"'" % samd_bin
+        env["PLATFORMIO_BUILD_DIR"] = os.path.join(work, "esp32")
+        run(["pio", "run", "-d", "esp32", "-e", "airlift"], env=env)
 
         esp = os.path.join(out_dir, "tronbyt-m4-esp32-%s.bin" % version)
         shutil.copyfile(os.path.join(work, "esp32", "airlift", "tronbyt-airlift-merged.bin"), esp)
@@ -180,6 +215,7 @@ def main():
         app = os.path.join(out_dir, "tronbyt-m4-esp32-app-%s.bin" % version)
         shutil.copyfile(os.path.join(work, "esp32", "airlift", "firmware.bin"), app)
         print("    wrote %s" % os.path.relpath(app, ROOT))
+        check_update_image(app, samd_bin)
         uf2conv = find_uf2conv()
         print("UF2 converter: %s" % (uf2conv or "built-in"))
         samd = os.path.join(out_dir, "tronbyt-m4-samd51-%s.uf2" % version)

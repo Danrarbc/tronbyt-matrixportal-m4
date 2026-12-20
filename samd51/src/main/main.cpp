@@ -14,6 +14,9 @@
  * shows "SETUP" and the access point to join instead of content. Holding the
  * UP or DOWN button while the board starts asks the ESP32 for setup mode.
  *
+ * Update (0.5.0): the ESP32 carries the display firmware of its own release;
+ * when that is newer than this one it is installed from there (fw_update.cpp).
+ *
  * Bridge mode (0.4.0): an esptool SYNC frame arriving on USB switches this
  * firmware into a USB <-> ESP32 UART bridge with the ESP32 in its ROM
  * loader, so the ESP32 can be flashed (WebSerial ESPTool, esptool) without
@@ -26,6 +29,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "fw_update.h"
 #include "link_master.h"
 #include "tbl_link.h"
 
@@ -65,6 +69,11 @@ static uint8_t espResetsWithoutSuccess = 0;
 static uint32_t pendingReleaseId = 0;
 static bool espEverAnswered = false;  // a valid TL_STATUS since boot
 
+// ---- firmware update ----
+static uint32_t fwNextCheckMs = 0;
+static uint8_t fwStageFails = 0;
+static uint8_t updatePercent = 0;  // ESP32's own update
+
 // ---- setup mode ----
 static bool setupRequestPending = false;  // button held at boot, not yet acknowledged
 static uint32_t setupRequestSinceMs = 0;
@@ -75,7 +84,12 @@ static bool setupScreenActive = false;
 static uint32_t setupScreenSinceMs = 0;
 
 // ---- telemetry (sent to the ESP32 in every TL_STATUS request) ----
-static uint32_t bootMagic = 0;  // survives soft reset (SRAM not cleared)
+// The RTC's backup registers keep their value through every reset except a
+// power-on. (Up to 0.4.0 the counter was an ordinary variable, which the
+// startup code clears, so it always read 0.)
+#define BKUP_MAGIC RTC->MODE0.BKUP[0].reg
+#define BKUP_RESETS RTC->MODE0.BKUP[1].reg
+#define BKUP_FW_APPLIES RTC->MODE0.BKUP[2].reg
 static uint32_t resetCount = 0;
 static uint32_t espResetCount = 0;
 static uint32_t animsShown = 0;
@@ -91,6 +105,7 @@ enum SamdError : uint16_t {
   E_DOWNLOAD = 4,
   E_ESP_RESET = 5,
   E_PROTO_VERSION = 6,
+  E_FW_UPDATE = 7,       // the display firmware carried by the ESP32 could not be installed
   E_WATCHDOG = 12,
 };
 
@@ -436,6 +451,7 @@ static void showSetupScreen() {
       case TL_SETUP_REASON_NO_CONFIG: why = "NEW"; break;
       case TL_SETUP_REASON_JOIN_FAILED: why = "NO WIFI"; break;
       case TL_SETUP_REASON_REQUESTED: why = "BUTTON"; break;
+      case TL_SETUP_REASON_NO_SERVER: why = "NO SERVER"; break;
       default: break;
     }
   }
@@ -477,6 +493,7 @@ static void noteLinkSuccess() {
 }
 
 static void noteLinkFailure(LinkResult r) {
+  if (link.restartExpected()) return;
   if (linkFailStreak < 255) linkFailStreak++;
   lastError = (r == LINK_TIMEOUT) ? E_LINK_TIMEOUT : E_LINK_CORRUPT;
 }
@@ -537,9 +554,23 @@ static bool pollStatus() {
     Serial.print(": WiFi ");
     Serial.print(s.wifi_state == TL_WIFI_UP      ? "up"
                  : s.wifi_state == TL_WIFI_SETUP ? "setup mode"
-                                                 : "down");
+                 : s.wifi_state == TL_WIFI_UPDATING   ? "up, updating itself"
+                 : s.wifi_state == TL_WIFI_RESTARTING ? "down, restarting"
+                                                      : "down");
     Serial.print(", free heap ");
     Serial.println(s.free_heap);
+  }
+  if (s.wifi_state == TL_WIFI_RESTARTING) {
+    link.expectRestart(ESP_RESTART_GRACE_MS);
+  } else if (s.wifi_state == TL_WIFI_UPDATING) {
+    link.expectRestart(ESP_UPDATE_GRACE_MS);
+  } else if (!espStatusValid || s.uptime_s < espStatus.uptime_s ||
+             espStatus.wifi_state == TL_WIFI_UPDATING) {
+    link.restartDone();  // it is back (or the update ended without a restart)
+  }
+  if (!espStatusValid || s.uptime_s < espStatus.uptime_s) {
+    // A freshly started ESP32: its display firmware may be a newer one.
+    fwNextCheckMs = millis() + FW_CHECK_FIRST_MS;
   }
   espStatus = s;
   espStatusValid = true;
@@ -599,6 +630,78 @@ static void serviceSetup(uint32_t now) {
     }
     setupInfoMs = now;
   }
+}
+
+// ---- firmware updates ----
+
+static void drawUpdateScreen(const char *what, uint8_t percent) {
+  matrix->fillScreen(0);
+  matrix->setTextWrap(false);
+  matrix->setTextSize(1);
+  matrix->setTextColor(matrix->color565(160, 90, 0));
+  matrix->setCursor((PANEL_WIDTH - 6 * 6 + 1) / 2, 1);
+  matrix->print("UPDATE");
+  matrix->setTextColor(matrix->color565(0, 50, 70));
+  matrix->setCursor((PANEL_WIDTH - (int)strlen(what) * 6 + 1) / 2, 12);
+  matrix->print(what);
+  if (percent > 100) percent = 100;
+  matrix->drawRect(1, 24, PANEL_WIDTH - 2, 6, matrix->color565(40, 40, 40));
+  matrix->fillRect(2, 25, (PANEL_WIDTH - 4) * percent / 100, 4, matrix->color565(0, 110, 0));
+  matrix->show();
+  lastPanelUpdateMs = millis();
+  lastProgressMs = lastPanelUpdateMs;
+}
+
+static void stageProgress(uint8_t percent) { drawUpdateScreen("DISPLAY", percent); }
+
+static LinkResult queryFwInfo(TlFwInfoResp *info) {
+  uint16_t len = 0;
+  LinkResult r = link.command(TL_FW_INFO, nullptr, 0, info, sizeof(*info), &len);
+  if (r == LINK_OK && len != sizeof(*info)) r = LINK_BAD_FRAME;
+  return r;
+}
+
+// The ESP32 carries the display firmware of its own release. Install it when
+// it is newer than this one; never an older or equal one, so a display
+// firmware written over USB stays. Before 0.5.0 the ESP32 answers
+// TL_ERR_TYPE, and during its own probation it offers nothing.
+static void serviceFirmware(uint32_t now) {
+  if (!espStatusValid || (int32_t)(now - fwNextCheckMs) < 0) return;
+  if (espStatus.wifi_state == TL_WIFI_UPDATING || espStatus.wifi_state == TL_WIFI_RESTARTING) return;
+  fwNextCheckMs = now + FW_CHECK_INTERVAL_MS;
+  TlFwInfoResp info;
+  if (queryFwInfo(&info) != LINK_OK || !(info.flags & TL_FW_AVAILABLE)) return;
+  if (info.build <= FW_BUILD) {
+    BKUP_FW_APPLIES = 0;
+    return;
+  }
+  if (fwStageFails >= FW_MAX_STAGE_FAILS || BKUP_FW_APPLIES >= FW_MAX_APPLIES) {
+    lastError = E_FW_UPDATE;
+    return;
+  }
+  info.version[sizeof(info.version) - 1] = '\0';
+  Serial.print("Display firmware update: ");
+  Serial.print(info.version);
+  Serial.print(" build ");
+  Serial.print((unsigned long)info.build);
+  Serial.print(", ");
+  Serial.print((unsigned long)info.size);
+  Serial.println(" bytes from the ESP32.");
+  FwResult r = fwStage(link, info, stageProgress);
+  if (r != FW_OK) {
+    fwStageFails++;
+    lastError = E_FW_UPDATE;
+    Serial.print("Update not installed, error ");
+    Serial.println((int)r);
+    if (cacheValid) showCachedFrame(playIndex);
+    return;
+  }
+  Serial.println("Update verified; installing.");
+  Serial.flush();
+  BKUP_FW_APPLIES = BKUP_FW_APPLIES + 1;
+  delay(50);
+  matrix->stop();  // rows off: nothing refreshes the panel while flash is written
+  fwApply(info.size);
 }
 
 static bool releaseAnim(uint32_t id) {
@@ -689,10 +792,17 @@ void setup() {
     uint32_t t0 = millis();
     while (!Serial && millis() - t0 < 2000) delay(10);
   }
-  Serial.print("Tronbyt M4 dual-chip. Reset cause: 0x");
+  Serial.print("Tronbyt M4 dual-chip " FW_VERSION " build ");
+  Serial.print((unsigned long)FW_BUILD);
+  Serial.print(". Reset cause: 0x");
   Serial.println(resetCause, HEX);
-  if (bootMagic == BOOT_MAGIC) resetCount++;
-  bootMagic = BOOT_MAGIC;
+  if (BKUP_MAGIC == BOOT_MAGIC) {
+    resetCount = BKUP_RESETS + 1;
+  } else {
+    BKUP_MAGIC = BOOT_MAGIC;
+    BKUP_FW_APPLIES = 0;
+  }
+  BKUP_RESETS = resetCount;
   lastProgressMs = millis();
   pinMode(BUTTON_UP_PIN, INPUT_PULLUP);
   pinMode(BUTTON_DOWN_PIN, INPUT_PULLUP);
@@ -750,7 +860,9 @@ void loop() {
   checkWatchdog();
   pumpEspLog();
   watchHostInput();
-  if (!espInSetup()) advancePlayback();
+  if (!espInSetup() && !(espStatusValid && espStatus.wifi_state == TL_WIFI_UPDATING)) {
+    advancePlayback();
+  }
 
   uint32_t now = millis();
   if (now - lastPollMs >= STATUS_POLL_MS) {
@@ -758,7 +870,20 @@ void loop() {
     pollStatus();
     maybeResetEsp32();
     serviceSetup(now);
+    serviceFirmware(now);
   }
+
+  // The ESP32 is downloading its own update: show how far it is.
+  if (espStatusValid && espStatus.wifi_state == TL_WIFI_UPDATING) {
+    if (now - lastPanelUpdateMs >= 500) {
+      TlFwInfoResp info;
+      if (queryFwInfo(&info) == LINK_OK) updatePercent = info.update_percent;
+      drawUpdateScreen("ESP32", updatePercent);
+    }
+    delay(1);
+    return;
+  }
+  updatePercent = 0;
 
   // Setup mode replaces content on the panel until the ESP32 leaves it.
   if (espInSetup()) {

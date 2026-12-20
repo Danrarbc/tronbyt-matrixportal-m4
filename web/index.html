@@ -37,7 +37,8 @@
       <div class="settings-field-control">
         <select id="mode" class="settings-input settings-input-wide">
           <option value="full">First install / reinstall: display + ESP32 firmware</option>
-          <option value="esp-app">Update the ESP32 firmware, keep saved settings</option>
+          <option value="update">Update both chips, keep saved settings</option>
+          <option value="esp-app">Update the ESP32 firmware only, keep saved settings</option>
           <option value="samd">Update the display firmware (SAMD51) only</option>
           <option value="esp-full">Reinstall the ESP32 firmware only</option>
         </select>
@@ -61,7 +62,8 @@
     <p>You can leave everything here empty. The board then starts its own setup network
       <strong>Tronbyt-M4-XXXX</strong> and the panel shows <strong>SETUP</strong>: join that network with your phone
       and fill in WiFi and the Tronbyt URL there (on an iPhone the setup page opens by itself).</p>
-    <p>Fill in only the Tronbyt device URL, and the board asks only for WiFi, with the server already filled in.
+    <p>Fill in only the Tronbyt device URL, and the board asks only for WiFi, with the server already filled in
+      (or the other way round).
       Fill in WiFi too, and it starts straight into Tronbyt. Nothing typed here is stored or sent anywhere except to
       the board.</p>
   </div>
@@ -154,11 +156,6 @@
       <div class="settings-field-label"><label for="espfile">ESP32 merged image</label></div>
       <div class="settings-field-control"><input type="file" id="espfile" accept=".bin">
         <p class="settings-help"><code>tronbyt-m4-esp32-*.bin</code>, written at 0x0</p></div>
-    </div>
-    <div class="settings-field-row" id="appfilebox">
-      <div class="settings-field-label"><label for="appfile">ESP32 application</label></div>
-      <div class="settings-field-control"><input type="file" id="appfile" accept=".bin">
-        <p class="settings-help"><code>tronbyt-m4-esp32-app-*.bin</code>, written at 0x10000</p></div>
     </div>
   </div>
 </section>

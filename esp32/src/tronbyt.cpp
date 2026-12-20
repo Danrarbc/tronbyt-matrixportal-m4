@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "ota.h"
 #include "settings.h"
 
 TlStatusReq gSamdTelemetry;
@@ -120,11 +121,15 @@ AnimError tronbytFetch(TronbytImage *out) {
       http.addHeader("Authorization", String("Bearer ") + settings.apiKey);
     }
     addTelemetryHeaders(http);
-    const char *wanted[] = {"Tronbyt-Dwell-Secs", "Tronbyt-Brightness"};
-    http.collectHeaders(wanted, 2);
+    const char *wanted[] = {"Tronbyt-Dwell-Secs", "Tronbyt-Brightness", "Tronbyt-OTA-URL"};
+    http.collectHeaders(wanted, 3);
 
     int code = http.GET();
     gLastHttpStatus = (int16_t)code;
+    if (code > 0) {
+      String otaUrl = http.header("Tronbyt-OTA-URL");
+      if (otaUrl.length() > 0) otaRequest(otaUrl.c_str());
+    }
     if (code <= 0) {
       Serial.printf("[http] GET %s failed: %s\n", url.c_str(),
                     http.errorToString(code).c_str());

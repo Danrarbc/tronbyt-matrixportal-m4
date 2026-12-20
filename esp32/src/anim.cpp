@@ -21,6 +21,7 @@
 
 #include "config.h"
 #include "health.h"
+#include "memwatch.h"
 #include "webp/decode.h"
 #include "webp/demux.h"
 
@@ -315,6 +316,9 @@ struct OomStage {
   uint32_t rxBuffered;
   uint32_t rxTotal;
   uint32_t rxStartMs;
+  int32_t wifiBytes;
+  int32_t wifiBlocks;
+  int32_t lwipBytes;
 };
 static OomStage gStage;
 static int gLastFailFrame = -1;  // source frame of the last reported decode failure
@@ -332,6 +336,10 @@ extern "C" void WebPAllocHookNote(void *ptr, size_t size) {
       gStage.armed = false;
       gStage.captured = true;
       gStage.atMs = millis();
+      // First, before anything else can free memory.
+      gStage.wifiBytes = gMem.wifiBytes;
+      gStage.wifiBlocks = gMem.wifiBlocks;
+      gStage.lwipBytes = gMem.lwipBytes;
       gStage.freeHeap = (uint32_t)esp_get_free_heap_size();
       gStage.largest = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
       gStage.request = (uint32_t)size;
@@ -348,6 +356,7 @@ extern "C" void WebPAllocHookNote(void *ptr, size_t size) {
   if (size > gDecoderMem.largestAlloc) gDecoderMem.largestAlloc = (uint32_t)size;
   uint32_t freeNow = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_8BIT);
   if (freeNow < gSessionMinFree) gSessionMinFree = freeNow;
+  memwatchDecoderLow(freeNow, gLibLive);
 }
 
 extern "C" void WebPAllocHookFree(void *ptr) {
@@ -460,6 +469,9 @@ static void oomBegin(uint8_t context, const DecodeSession *s, uint32_t image,
     o.rxBuffered = gStage.rxBuffered;
     o.rxTotal = gStage.rxTotal;
     o.rxAgeMs = gStage.rxStartMs ? (int32_t)(at - gStage.rxStartMs) : -1;
+    o.wifiBytes = gStage.wifiBytes;
+    o.wifiBlocks = gStage.wifiBlocks;
+    o.lwipBytes = gStage.lwipBytes;
   } else {  // not expected: no hook capture; take what is there now
     o.freeHeap = (uint32_t)esp_get_free_heap_size();
     o.largestBlock = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
@@ -469,6 +481,9 @@ static void oomBegin(uint8_t context, const DecodeSession *s, uint32_t image,
     o.rxBuffered = gRx.buffered;
     o.rxTotal = gRx.total;
     o.rxAgeMs = gRx.startMs ? (int32_t)(at - gRx.startMs) : -1;
+    o.wifiBytes = gMem.wifiBytes;
+    o.wifiBlocks = gMem.wifiBlocks;
+    o.lwipBytes = gMem.lwipBytes;
   }
   gStage.captured = false;
   o.freeBefore = s->freeBefore;
@@ -491,12 +506,13 @@ static void oomFinish(uint8_t outcome, uint8_t retries) {
   if (outcome == OOM_RETRY_OK) gOom.retryOk = gOom.retryOk + 1;
   if (outcome == OOM_GAVE_UP || outcome == OOM_NO_TIME) gOom.retryFailed = gOom.retryFailed + 1;
   Serial.printf("[oom] #%u %s image %u anim %u src %d kept %d webp %u: free %u largest %u "
-                "(before decode %u/%u), asked %u, decoder held %u; ws rx %s %u/%u B, %d ms; "
+                "(before decode %u/%u), asked %u, decoder held %u, wifi %d in %d, lwip %d; ws rx %s %u/%u B, %d ms; "
                 "socket pending %d; %s after %u retries, %u ms\n",
                 (unsigned)o.event, oomContextName(o.context), (unsigned)o.image,
                 (unsigned)o.animId, (int)o.sourceFrame, (int)o.keptIndex, (unsigned)o.webpBytes,
                 (unsigned)o.freeHeap, (unsigned)o.largestBlock, (unsigned)o.freeBefore,
                 (unsigned)o.largestBefore, (unsigned)o.requestBytes, (unsigned)o.decoderBytes,
+                (int)o.wifiBytes, (int)o.wifiBlocks, (int)o.lwipBytes,
                 o.rxActive ? "active" : "idle", (unsigned)o.rxBuffered, (unsigned)o.rxTotal,
                 (int)o.rxAgeMs, (int)o.sockPending, oomOutcomeName(o.outcome),
                 (unsigned)o.retries, (unsigned)o.retryMs);

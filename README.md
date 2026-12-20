@@ -91,7 +91,8 @@ installs both chips in one go:
 | Choice | Writes |
 |---|---|
 | First install / reinstall | display firmware + ESP32 merged image at 0x0; replaces the saved settings with the ones on the page (or none) |
-| Update the ESP32 firmware, keep saved settings | ESP32 application at 0x10000 only; the saved settings are not touched unless "Replace the saved settings" is ticked |
+| Update both chips, keep saved settings | SAMD51, then the ESP32 merged image around the saved settings (0x0-0x8fff and from 0xe000). Use this to go from 0.4.0 to 0.5.0 |
+| Update the ESP32 firmware only, keep saved settings | the same ESP32 pieces; the saved settings are not touched unless "Replace the saved settings" is ticked. The partition table and boot slot are written too, not just the application: 0.5.0 changed the table, and a board that last updated over the air may be booting its other slot |
 | Update the display firmware only | SAMD51 only |
 | Reinstall the ESP32 firmware only | ESP32 merged image at 0x0 (needs this display firmware already running) |
 
@@ -110,7 +111,7 @@ A line next to the Install button says what the current fields will do:
 | nothing | No settings: the board starts the setup network Tronbyt-M4-XXXX and shows SETUP; join it with your phone to set it up. |
 | device URL | Server will be written; the board starts the setup network Tronbyt-M4-XXXX and asks only for WiFi. |
 | WiFi and device URL | WiFi and server will be written; the board starts straight into Tronbyt. |
-| WiFi only | WiFi will be written but no server: the board joins WiFi and waits. Add the Tronbyt device URL, or hold UP at reset later to open the setup network. |
+| WiFi only | WiFi will be written but no server: the board starts the setup network Tronbyt-M4-XXXX and asks only for the Tronbyt device URL. |
 
 The fields:
 
@@ -191,7 +192,7 @@ release files:
 |---|---|
 | `tronbyt-m4-samd51-<version>.uf2` | SAMD51 display firmware, with the ESP32 flashing bridge built in |
 | `tronbyt-m4-esp32-<version>.bin` | ESP32 firmware, merged image for offset 0 (first install; erases saved settings) |
-| `tronbyt-m4-esp32-app-<version>.bin` | ESP32 application only, for offset 0x10000 (upgrades, keeps settings) |
+| `tronbyt-m4-esp32-app-<version>.bin` | over-the-air update for both chips (0.5.0+, see "Updating over the air"); not for USB |
 | `tronbyt-m4-passthrough-<version>.uf2` | standalone USB ⇄ ESP32 bridge, only a fallback (see below) |
 | `SHA256SUMS` | checksums (`shasum -a 256 -c SHA256SUMS`) |
 
@@ -222,12 +223,14 @@ restore it.
 
 Same as step 2 above, with the board running normally: connect with
 WebSerial ESPTool (115200, "No reset for Passthrough updates") and program
+`tronbyt-m4-esp32-<version>.bin` at **0x0**. This also overwrites the
+settings area (NVS), so the setup portal starts again.
 
-- `tronbyt-m4-esp32-app-<version>.bin` at **0x10000** to keep the saved
-  WiFi and Tronbyt settings (requires this firmware's partition table, i.e.
-  0.3.x or later already on the ESP32), or
-- `tronbyt-m4-esp32-<version>.bin` at **0x0** for a clean install; it also
-  overwrites the settings area (NVS), so the setup portal starts again.
+To keep the saved settings, use the web installer ("Update both chips, keep
+saved settings") or an over-the-air update. Do not write the app image at
+0x10000 by hand: the partition table would stay old (no over-the-air
+updates), and a board that last updated over the air may go on booting its
+other slot.
 
 Disconnect (or wait 30 s) and the board restarts into normal mode.
 
@@ -291,7 +294,7 @@ double-tap again and copy the display firmware UF2.
 
 While the board is in setup mode the panel shows **SETUP**, then scrolls
 `WiFi: Tronbyt-M4-XXXX - then open http://192.168.4.1`, with the reason
-below (**NEW**, **NO WIFI** or **BUTTON**). `XXXX` comes from the ESP32's
+below (**NEW**, **NO WIFI**, **NO SERVER** or **BUTTON**). `XXXX` comes from the ESP32's
 MAC address, so it is the same every time.
 
 1. Join the WiFi network `Tronbyt-M4-XXXX` with a phone or laptop. It is an
@@ -320,6 +323,10 @@ saved settings" erases everything and restarts into setup mode.
 
 - **No WiFi network configured** (nothing saved and nothing compiled in):
   at every boot, until settings are saved.
+- **WiFi is configured but the Tronbyt server or device ID is not**
+  (0.5.0+, **NO SERVER**): at every boot, until it is filled in. The page is
+  on the setup network as always, not on your home network, with the saved
+  WiFi filled in. The board does not try to join the saved network meanwhile.
 - **The configured network was not joined within 3 minutes of boot**: the
   ESP32 restarts into setup mode. There it tries the saved network again
   once a minute (each try lasts up to 20 s, and only while nobody is
@@ -331,8 +338,8 @@ saved settings" erases everything and restarts into setup mode.
   holding the button until the self-test (red, green, blue) has finished,
   about 2 s. The SAMD51 then asks the ESP32 for setup mode. If you leave it
   alone, setup mode entered this way returns to normal mode after 10
-  minutes without anyone on the setup network (only when a network is
-  configured).
+  minutes without anyone on the setup network (only when WiFi and the
+  server are both configured).
 
 Once the board has joined WiFi, a later WiFi drop does not open the portal
 right away: after 5 minutes without WiFi the ESP32 restarts (as before), and
@@ -388,8 +395,8 @@ from the repository root.
    - the app at 0x10000
 
    This is the same layout as Adafruit's `NINA_ADAFRUIT-esp32-*.bin`, so it
-   is written at offset 0. (`firmware.bin` next to it is the app alone, for
-   0x10000.)
+   is written at offset 0. A plain `pio run` build carries no display
+   firmware for over-the-air updates; `scripts/build_release.py` adds it.
 
 3. Build the SAMD51 firmware and the passthrough bridge:
 
@@ -707,11 +714,26 @@ What to watch:
 - `ws.disconnects`, `link.rx_errors` and `samd51.link_errors` should grow
   slowly or not at all.
 
-Cost: one listening socket and a 2.3 KB stack buffer while a request is
+Cost: one listening socket and a 3 KB stack buffer while a request is
 answered. It is a raw `WiFiServer`, not the `WebServer` library. It is
 served from `loop()` between images (a request during a decode waits tens of
 ms) and never touches the SPI link task. Only `/status` and `/` exist; there
 is no authentication, and nothing can be changed through it.
+
+**0.5.0 adds:**
+
+| Field | Meaning |
+|---|---|
+| `mem.wifi`, `wifi_blocks`, `wifi_peak` | bytes in packet buffers (512 B and up) held by the WiFi driver now, how many, and the most since boot |
+| `mem.lwip`, `lwip_peak` | heap held by lwIP now and at most |
+| `mem.rx_limit` | receive buffers the WiFi driver may hold (`WIFI_DYNAMIC_RX_BUFFERS`, 12; the SDK's default is 32) |
+| `mem.low.*` | the lowest free heap seen during any decode, and what the decoder, WiFi and lwIP held at that moment |
+| `last_oom.wifi_bytes`, `wifi_blocks`, `lwip_bytes` | the same at the failed allocation |
+| `ota.*` | see "Updating over the air" |
+
+`samd51.resets` works since 0.5.0; before, startup cleared the counter and it
+always read 0. `samd51.link_errors` no longer counts failures around planned
+ESP32 restarts and updates.
 
 ### Out of memory: retry and snapshot (0.4.0)
 
@@ -777,8 +799,59 @@ How to read it:
   fragmentation, not a shortage.
 - `outcome` `ok` with a small `retry_ms`: the shortage was transient.
 
-WiFi/lwIP buffer sizes are unchanged in 0.4.0; they are a later decision
-based on this data.
+The 0.4.0 soak (24 h) had three such events, all fixed by the first retry.
+In all three the chunk was already complete, `socket_pending` was 0, and
+~45 KB was in use outside the decoder. That rules out the next chunk and
+points at the WiFi driver's receive buffers, without proving it. 0.5.0
+records the owner (`mem`, above) and lowers the driver's limit from 32
+buffers to 12. How to judge it: if `mem.wifi_peak` reaches roughly 20 KB and
+out-of-memory events stop, the buffers were the cause; if events continue
+with a small `wifi_bytes`, something else holds the memory.
+
+## Updating over the air (0.5.0)
+
+> Not yet tested on hardware.
+
+One file updates both chips: `tronbyt-m4-esp32-app-<version>.bin` is the
+ESP32 application with the SAMD51 firmware of the same release inside. In
+Tronbyt Manager, upload it as a custom firmware file on the device's update
+page. The server then sends the board `{"ota_url": "..."}` (or the
+`Tronbyt-OTA-URL` header with `/next` polling).
+
+**Needs 0.5.0 installed over USB once**, with the installer page: 0.4.0 and
+older have a single application slot (`ota.ready` in `/status` is false).
+
+**Do not pick one of Manager's own firmware versions.** Manager has no
+Matrix Portal M4 type yet and would send the image of whichever board the
+device is registered as. The board refuses such a file before writing
+anything (`ota.last`: "image is for another chip" or "image is not for this
+board") and carries on.
+
+1. The ESP32 closes its connection, checks the start of the file (chip type
+   and this project's marker), writes it to the unused slot, and checks the
+   image's SHA-256. The panel shows UPDATE / ESP32 and a bar. Plain `http`
+   is accepted only from a private address, `https` with a valid
+   certificate, as in Tronbyt's own firmware. Images are not signed: whoever
+   controls the Tronbyt server can install firmware.
+2. It restarts into the new version **on probation**. It is confirmed once it
+   has reached both Tronbyt and the SAMD51. If it crashes, is reset, or does
+   not manage that within 5 minutes, the previous version comes back
+   (`ota.rolled_back`).
+3. Once confirmed, it offers the SAMD51 the display firmware it carries. The
+   SAMD51 installs it only if its build number (`common/tbl_link/src/fw_version.h`)
+   is higher than its own. The panel shows UPDATE / DISPLAY, goes dark for
+   a second or two, and the board restarts.
+
+The SAMD51 has no second slot to fall back to, so it downloads the image to
+unused flash and verifies it before touching the running firmware. During
+the final copy the start vector is erased first and written last: if power
+is lost in those seconds, the board stays in its USB bootloader (the
+MATRIXBOOT drive appears) and the installer page can install it again. The
+bootloader itself is never written.
+
+`/status` `ota`: `build`, `slot` (running), `ready` (a second slot exists),
+`confirmed`, `rolled_back`, `samd_image` (bytes of display firmware carried;
+0 in `pio run` builds), `last` (result of the last update since boot).
 
 ## Rolling back to stock NINA firmware
 
@@ -1026,11 +1099,12 @@ SAMD51 behaviour (from the earlier Arduino client):
 
 ## Known limitations
 
-- **Settings come from the setup portal; no OTA.** WiFi and Tronbyt
+- **Settings come from the setup portal or the installer.** WiFi and Tronbyt
   settings are entered on the setup network and kept in NVS (0.4.0+);
   compiled-in values from `secrets.h` are only a developer fallback.
-  Firmware updates still go through the bridge, and the merged image erases
-  the saved settings (use the app-only image to keep them).
+  Writing the merged image by hand at 0x0 erases them.
+- **Over-the-air images are not signed**, and Tronbyt Manager does not know
+  this board yet; see "Updating over the air".
 - **The setup network is open.** Anyone in range while the board is in
   setup mode can join it and submit settings, and the WiFi password travels
   unencrypted from the phone to the board during that minute. A fixed
@@ -1135,9 +1209,18 @@ browser installer (commit 7da39a7):
 - An ESP32 application update at 0x10000 with no buttons (built-in
   bridge), keeping the saved settings.
 - PlatformIO upload to the SAMD51 through the 1200-baud touch.
-- Known cosmetic issue: the SAMD51 counts `link_errors` while the ESP32
+- 24-hour soak (2026-12-18/19): 1,441 of 1,441 minutes answered, no resets,
+  35,407 images, none skipped; three out-of-memory decodes, each fixed by
+  the first retry.
+- Known cosmetic issue (fixed in 0.5.0): the SAMD51 counts `link_errors` while the ESP32
   restarts on purpose (8 after a portal save in this test), so that
   counter is not zero after setup.
+
+**0.5.0 has not run on hardware yet.** It builds, and the installer's
+offline tests pass. Everything new is untested on the board: the two-slot
+layout, over-the-air updates of both chips and their rollback, the WiFi
+buffer limit and memory accounting, the **NO SERVER** setup screen, the
+planned-restart handling, and "Update both chips, keep saved settings".
 
 Not yet run on hardware (0.4.0):
 
@@ -1152,8 +1235,6 @@ Not yet run on hardware (0.4.0):
 - The built-in bridge's idle exits (10 s / 30 s), esptool on the command
   line through it, WebSerial ESPTool without "No reset", and the
   **NO ESP32** screen.
-- The out-of-memory retry and the `last_oom` snapshot (no out-of-memory
-  event has happened yet).
 
 Not yet exercised on purpose:
 

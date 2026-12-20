@@ -19,7 +19,22 @@ void LinkMaster::begin() {
   SPIWIFI.begin();
 }
 
+void LinkMaster::expectRestart(uint32_t ms) {
+  graceSinceMs_ = millis();
+  graceMs_ = ms;
+}
+
+bool LinkMaster::restartExpected() const {
+  return graceMs_ != 0 && millis() - graceSinceMs_ < graceMs_;
+}
+
+void LinkMaster::noteError() {
+  if (restartExpected()) plannedErrors++;
+  else errors++;
+}
+
 void LinkMaster::resetEsp32() {
+  expectRestart(ESP_RESTART_GRACE_MS);
   digitalWrite(SPIWIFI_SS, HIGH);  // CS high at boot (CS low = NINA's BLE mode)
   digitalWrite(ESP32_GPIO0, HIGH); // run the app, not the ROM bootloader
   digitalWrite(ESP32_RESETN, LOW);
@@ -95,14 +110,14 @@ LinkResult LinkMaster::command(uint8_t type, const void *req, uint16_t reqLen,
     uint16_t seq = buildRequest(type, req, reqLen);
     if (!transfer()) {
       result = LINK_TIMEOUT;
-      errors++;
+      noteError();
       continue;
     }
     // Transaction 2 carries a NOP and returns the answer to our request.
     buildRequest(TL_NOP, nullptr, 0);
     if (!transfer()) {
       result = LINK_TIMEOUT;
-      errors++;
+      noteError();
       continue;
     }
     const uint8_t *payload = nullptr;
@@ -117,7 +132,7 @@ LinkResult LinkMaster::command(uint8_t type, const void *req, uint16_t reqLen,
     if (result == LINK_REMOTE_ERROR && lastStatus != TL_ERR_CRC) {
       return result;  // a real answer ("not ready", "stale"); retrying won't help
     }
-    errors++;
+    noteError();
   }
   return result;
 }
@@ -135,7 +150,7 @@ LinkResult LinkMaster::downloadFrames(uint32_t animId, uint16_t count,
       TlFrameReq req = {animId, index, 0};
       pendingSeq = buildRequest(TL_GET_FRAME, &req, sizeof(req));
       if (!transfer(LINK_FRAME_READY_TIMEOUT_MS)) {
-        errors++;
+        noteError();
         if (++failures > LINK_RETRIES) return LINK_TIMEOUT;
         continue;
       }
@@ -152,7 +167,7 @@ LinkResult LinkMaster::downloadFrames(uint32_t animId, uint16_t count,
       nextSeq = buildRequest(TL_NOP, nullptr, 0);
     }
     if (!transfer(LINK_FRAME_READY_TIMEOUT_MS)) {
-      errors++;
+      noteError();
       pendingIndex = -1;
       if (++failures > LINK_RETRIES) return LINK_TIMEOUT;
       continue;
@@ -178,7 +193,7 @@ LinkResult LinkMaster::downloadFrames(uint32_t animId, uint16_t count,
       continue;
     }
 
-    errors++;
+    noteError();
     if (r == LINK_REMOTE_ERROR &&
         (lastStatus == TL_ERR_STALE || lastStatus == TL_ERR_NOT_READY)) {
       return r;  // the image was replaced or dropped; start over later

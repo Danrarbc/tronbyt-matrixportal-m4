@@ -283,7 +283,6 @@ await test("Write plan per mode (merged release image if present, else synthetic
     e.set(enc.encode("nvs"), 12); merged.set(e, 0x8000);
     source = "synthetic image";
   }
-  const app = new Uint8Array(1000).fill(0x11); app[0] = 0xe9;
   const settings = { ssid: "ExampleNet", pass: "correct horse battery staple", url: "http://h:8000", dev: "abcd1234" };
   const nvs = buildSettingsNvs(settings, 0x5000);
   const eq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -300,17 +299,21 @@ await test("Write plan per mode (merged release image if present, else synthetic
     throw new Error("bytes outside NVS changed");
   }
   if (!merged.subarray(0x9000, 0xe000).every((b) => b === 0xff)) throw new Error("source image was modified");
-  // 3. app-only update: NVS untouched.
-  r = buildEspFiles({ mode: "esp-app", settings, replace: false, app });
-  if (r.fileArray.length !== 1 || r.fileArray[0].address !== 0x10000) throw new Error("app/keep");
-  // 4. app-only with replace: settings at 0x9000 before the app.
-  r = buildEspFiles({ mode: "esp-app", settings, replace: true, app, manifest: { nvs: { offset: 0x9000, size: 0x5000 } } });
-  if (r.fileArray.length !== 2 || r.fileArray[0].address !== 0x9000 || !eq(r.fileArray[0].data, nvs) || r.fileArray[1].address !== 0x10000) {
-    throw new Error("app/replace");
+  // 3. update, keep settings: everything except NVS is written, for both
+  //    the two-chip and the ESP32-only update. Writing only the application
+  //    would keep the old partition table and boot slot.
+  for (const mode of ["update", "esp-app"]) {
+    r = buildEspFiles({ mode, settings, replace: false, merged });
+    const [head, tail] = r.fileArray;
+    if (r.fileArray.length !== 2 || head.address !== 0 || tail.address !== 0xe000) throw new Error(mode + "/keep addresses");
+    if (!eq(head.data, merged.subarray(0, 0x9000)) || !eq(tail.data, merged.subarray(0xe000))) throw new Error(mode + "/keep data");
   }
-  // 5. app-only, replace with nothing filled in: erased NVS.
-  r = buildEspFiles({ mode: "esp-app", settings: null, replace: true, app });
-  if (!r.fileArray[0].data.every((b) => b === 0xff) || r.fileArray[0].data.length !== 0x5000) throw new Error("app/erase");
+  // 4. with replace: the settings image goes in between.
+  r = buildEspFiles({ mode: "update", settings, replace: true, merged });
+  if (r.fileArray.length !== 3 || r.fileArray[1].address !== 0x9000 || !eq(r.fileArray[1].data, nvs)) throw new Error("replace");
+  // 5. replace with nothing filled in: erased NVS.
+  r = buildEspFiles({ mode: "update", settings: null, replace: true, merged });
+  if (!r.fileArray[1].data.every((b) => b === 0xff) || r.fileArray[1].data.length !== 0x5000) throw new Error("erase");
   // 6. display only: nothing for the ESP32.
   if (buildEspFiles({ mode: "samd" }).fileArray !== null) throw new Error("samd");
   return `6 cases on the ${source}`;
