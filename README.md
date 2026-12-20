@@ -1002,6 +1002,10 @@ connection, so use `ws://` on the LAN.
 
 **Tronbyt server setting: `TRONBYT_MAX_CHUNK_SIZE_ESP=40000`** (the test
 server runs this since 2026-12-18; it was 48000 during the 0.3.1 soak).
+From 0.5.0 the board also reports `"max_chunk_size": 40000` in its
+`client_info`. A server that honours that field (proposed for
+tronbyt/server) needs no server-wide setting, so the board can be
+registered as **Other**; current servers ignore the field.
 
 The ESP32 accepts any chunk up to 49 152 bytes, and the server splits longer
 animations into chunks below the setting; each chunk is shown as its own

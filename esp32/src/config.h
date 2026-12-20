@@ -83,6 +83,12 @@
 #define WS_MAX_CHUNK_BYTES (48u * 1024u)
 #define WEBP_BUFFER_BYTES WS_MAX_CHUNK_BYTES
 #define MAX_WEBP_BYTES WEBP_BUFFER_BYTES
+// Chunk size reported to the server as max_chunk_size in client_info, for a
+// server that honours it (tronbyt/server, proposed). Below the buffer: the
+// 0.3.1 and 0.4.0 soaks ran out of heap mid-decode at 48000 and recovered at
+// 40000, so 40000 is the tested value. Older servers ignore the field and use
+// TRONBYT_MAX_CHUNK_SIZE_ESP.
+#define WS_REPORTED_CHUNK_BYTES 40000u
 // Largest source canvas accepted: the panel size. Tronbyt renders 64x32 for
 // this device type (no 2x renders), and a 128x64 lossless decoder would need
 // ~130 KB, more than this heap has. Larger sources are skipped from the

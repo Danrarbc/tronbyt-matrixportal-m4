@@ -234,9 +234,10 @@ static void tryConnect() {
   char info[320];
   snprintf(info, sizeof(info),
            "{\"client_info\":{\"firmware_version\":\"%s\",\"firmware_type\":\"%s\","
-           "\"protocol_version\":%d,\"mac\":\"%s\"}}",
+           "\"protocol_version\":%d,\"mac\":\"%s\",\"max_chunk_size\":%u}}",
            FIRMWARE_VERSION, FIRMWARE_TYPE, WS_PROTOCOL_VERSION,
-           WiFi.macAddress().c_str());
+           WiFi.macAddress().c_str(), (unsigned)WS_REPORTED_CHUNK_BYTES);
+  static_assert(WS_REPORTED_CHUNK_BYTES <= WS_MAX_CHUNK_BYTES, "reported chunk size above the buffer");
   if (!sendText(info)) disconnect("client_info send failed");
 }
 

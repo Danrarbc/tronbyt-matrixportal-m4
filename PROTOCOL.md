@@ -387,7 +387,7 @@ ESP32 → server:
 
 | Message | When |
 |---|---|
-| `{"client_info": {"firmware_version", "firmware_type", "protocol_version": 1, "mac"}}` | once after every connect |
+| `{"client_info": {"firmware_version", "firmware_type", "protocol_version": 1, "mac", "max_chunk_size": 40000}}` (`max_chunk_size` since 0.5.0) | once after every connect |
 | `{"queued": n}` | the image decoded and is READY (or was dropped, see below) |
 | `{"displaying": n}` | the SAMD51 sent `TL_RELEASE` for it, i.e. it just pulled it and is starting to show it |
 
