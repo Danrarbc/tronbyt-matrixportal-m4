@@ -811,8 +811,9 @@ it always holds plus 12 buffers. The limit is now 8, which leaves ~10 KB more.
 
 ## Updating over the air (0.5.0)
 
-> Tested on hardware: a normal update of both chips. Not yet: going back to
-> the previous version, and refusing a file for another board.
+> Tested on hardware: a normal update of both chips, refusing a file marked
+> for another chip (ESP32-S3), and going back to the previous version after an
+> update that crashed 10 s after booting.
 
 One file updates both chips: `tronbyt-m4-esp32-app-<version>.bin` is the
 ESP32 application with the SAMD51 firmware of the same release inside. In
@@ -1225,9 +1226,9 @@ browser installer (commit 7da39a7):
 **0.5.0**, tested on hardware: the move from 0.4.0 to the two-slot layout
 with the settings kept (written with esptool), an over-the-air update of both
 chips, and a 56-hour soak with 12 WiFi buffers (84,152 images, no resets,
-disconnects, link errors or out-of-memory events). Not yet tested: 8 WiFi
-buffers, going back after a bad update, refusing a file for another board,
-the **NO SERVER** setup screen, and the installer page's "Update both chips,
+disconnects, link errors or out-of-memory events). Refusing a file for another
+chip and going back after an update that crashes work too. Not yet tested: a
+long run with 8 WiFi buffers, the **NO SERVER** setup screen, and the installer page's "Update both chips,
 keep saved settings".
 
 Not yet run on hardware (0.4.0):
