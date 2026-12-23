@@ -278,6 +278,10 @@ bool otaOnProbation() {
 
 void otaService(bool serverOk, bool samdOk) {
   if (!otaOnProbation()) return;
+#ifdef OTA_TEST_CRASH
+  // build_release.py --crash-test: an update that dies before it is confirmed.
+  if (millis() > 10000u) abort();
+#endif
   if (serverOk && samdOk && millis() > OTA_CONFIRM_MIN_MS) {
     if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
       gProbation = 0;

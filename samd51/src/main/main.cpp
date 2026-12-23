@@ -656,7 +656,8 @@ static void stageProgress(uint8_t percent) { drawUpdateScreen("DISPLAY", percent
 
 static LinkResult queryFwInfo(TlFwInfoResp *info) {
   uint16_t len = 0;
-  LinkResult r = link.command(TL_FW_INFO, nullptr, 0, info, sizeof(*info), &len);
+  const TlFwInfoReq req = {FW_BUILD};
+  LinkResult r = link.command(TL_FW_INFO, &req, sizeof(req), info, sizeof(*info), &len);
   if (r == LINK_OK && len != sizeof(*info)) r = LINK_BAD_FRAME;
   return r;
 }

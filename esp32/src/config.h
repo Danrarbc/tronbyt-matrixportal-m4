@@ -136,14 +136,17 @@
 #define SETUP_AP_CHANNEL 6
 
 // ---- WiFi receive buffers (memwatch.cpp) ----
-// The driver may hold this many received packets (~1.7 KB each) before it
-// drops some. The SDK default of 32 can take ~50 KB, and the 0.4.0 soak saw
-// ~45 KB outside the decoder vanish for a moment in each out-of-memory
-// event. 12 is ~20 KB, which fits next to the decoder's ~59 KB peak, and is
-// twice the block-ack window (6); one TCP connection never has more than 4
-// full packets in flight (5760 B window).
+// The driver may hold this many received packets before it drops some, on
+// top of ~19 KB it always holds. Each costs 2420 B of heap (measured), so the
+// SDK default of 32 can take ~77 KB; the 0.4.0 soak saw ~45 KB vanish for a
+// moment in each out-of-memory event. ~90 KB is free at rest and the decoder
+// peaks at ~59 KB, which leaves ~31 KB. The first 0.5.0 soak ran with 12
+// (29 KB): no out-of-memory event in 56 h, but all 12 were in use at times
+// and the heap fell to 5.4 KB. 8 is 19 KB, still above the block-ack window
+// (6) and the 4 full packets one TCP connection has in flight (5760 B
+// window).
 #ifndef WIFI_DYNAMIC_RX_BUFFERS
-#define WIFI_DYNAMIC_RX_BUFFERS 12
+#define WIFI_DYNAMIC_RX_BUFFERS 8
 #endif
 
 // ---- Over-the-air update (ota.cpp) ----

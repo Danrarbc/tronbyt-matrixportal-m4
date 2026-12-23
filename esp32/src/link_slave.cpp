@@ -196,6 +196,11 @@ static void handleRequest(size_t received) {
     }
 
     case TL_FW_INFO: {
+      if (h.len == sizeof(TlFwInfoReq)) {
+        TlFwInfoReq req;
+        memcpy(&req, p, sizeof(req));
+        gSamdBuild = req.build;
+      }
       TlFwInfoResp *r = (TlFwInfoResp *)(txBuf + TL_HEADER_BYTES);
       memset(r, 0, sizeof(*r));
       r->update_percent = gOtaPercent;

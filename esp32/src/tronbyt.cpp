@@ -13,6 +13,7 @@
 
 TlStatusReq gSamdTelemetry;
 volatile bool gSamdTelemetryValid = false;
+volatile uint32_t gSamdBuild = 0;
 int16_t gLastHttpStatus = 0;
 
 // A Stream that writes the body into the boot-time WebP buffer

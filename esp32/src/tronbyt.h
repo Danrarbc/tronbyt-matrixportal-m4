@@ -17,6 +17,8 @@ struct TronbytImage {
 // Latest SAMD51 telemetry, forwarded as X-M4-* headers (like the relay saw).
 extern TlStatusReq gSamdTelemetry;
 extern volatile bool gSamdTelemetryValid;
+// FW_BUILD the SAMD51 reported with TL_FW_INFO (every 30 s); 0 = not yet.
+extern volatile uint32_t gSamdBuild;
 
 extern int16_t gLastHttpStatus;
 

@@ -247,7 +247,7 @@ Two optional requests; an older ESP32 answers `TL_ERR_TYPE`:
 
 | Request | Payload | Response |
 |---|---|---|
-| `TL_FW_INFO` (0x07) | none | `TlFwInfoResp`: update progress in percent, and, if `TL_FW_AVAILABLE` is set, size, CRC32, build number and version of the SAMD51 image the ESP32 carries |
+| `TL_FW_INFO` (0x07) | `TlFwInfoReq`: the build the SAMD51 runs; may be left out | `TlFwInfoResp`: update progress in percent, and, if `TL_FW_AVAILABLE` is set, size, CRC32, build number and version of the SAMD51 image the ESP32 carries |
 | `TL_FW_READ` (0x08) | `TlFwReadReq`: offset, a multiple of 4096 | `TlFwReadResp`: up to 4096 bytes |
 
 The SAMD51 asks every 30 s and installs the image only if its build number

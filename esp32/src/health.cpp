@@ -108,7 +108,7 @@ static int buildJson(char *out, size_t cap) {
       "\"mem\":{\"wifi\":%d,\"wifi_blocks\":%d,\"wifi_peak\":%d,\"lwip\":%d,\"lwip_peak\":%d,"
       "\"rx_limit\":%d,\"low\":{\"free\":%u,\"decoder\":%u,\"wifi\":%d,\"lwip\":%d}},"
       "\"ota\":%s,"
-      "\"samd51\":{\"valid\":%s,\"telemetry_age_s\":%ld,\"uptime_s\":%u,"
+      "\"samd51\":{\"valid\":%s,\"build\":%u,\"telemetry_age_s\":%ld,\"uptime_s\":%u,"
       "\"reset_cause\":%u,\"resets\":%u,\"link_errors\":%u,\"esp_resets\":%u,"
       "\"anims_shown\":%u,\"last_error\":%u},\"last_oom\":%s}\n",
       FIRMWARE_VERSION, DEVICE_HOSTNAME, TRONBYT_TRANSPORT_WS ? "ws" : "next", gConfigSource,
@@ -134,7 +134,7 @@ static int buildJson(char *out, size_t cap) {
       (int)gMem.wifiBytes, (int)gMem.wifiBlocks, (int)gMem.wifiPeakBytes, (int)gMem.lwipBytes,
       (int)gMem.lwipPeakBytes, gMem.rxBufferLimit, (unsigned)gMem.lowFree,
       (unsigned)gMem.lowDecoder, (int)gMem.lowWifi, (int)gMem.lowLwip, ota,
-      samd ? "true" : "false", samdAge, (unsigned)t.uptime_s,
+      samd ? "true" : "false", (unsigned)gSamdBuild, samdAge, (unsigned)t.uptime_s,
       (unsigned)t.reset_cause, (unsigned)t.resets, (unsigned)t.link_errors,
       (unsigned)t.esp_resets, (unsigned)t.anims_shown, (unsigned)t.last_error, oom);
 }

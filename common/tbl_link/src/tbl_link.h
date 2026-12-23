@@ -184,6 +184,12 @@ struct TlSetupResp {
   char ap_name[24];      // NUL-terminated access point name
 };
 
+// TL_FW_INFO request. Optional: an empty payload is accepted too, and ESP32
+// firmware that does not know this one ignores it.
+struct TlFwInfoReq {
+  uint32_t build;          // FW_BUILD the SAMD51 runs, for /status
+};
+
 // TlFwInfoResp.flags
 enum TlFwFlags : uint8_t {
   TL_FW_AVAILABLE = 1,  // size/crc32/build/version describe a SAMD51 image

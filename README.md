@@ -726,10 +726,11 @@ is no authentication, and nothing can be changed through it.
 |---|---|
 | `mem.wifi`, `wifi_blocks`, `wifi_peak` | bytes in packet buffers (512 B and up) held by the WiFi driver now, how many, and the most since boot |
 | `mem.lwip`, `lwip_peak` | heap held by lwIP now and at most |
-| `mem.rx_limit` | receive buffers the WiFi driver may hold (`WIFI_DYNAMIC_RX_BUFFERS`, 12; the SDK's default is 32) |
+| `mem.rx_limit` | receive buffers the WiFi driver may hold (`WIFI_DYNAMIC_RX_BUFFERS`, 8; the SDK's default is 32). Each takes 2,420 B, on top of ~19 KB `mem.wifi` always shows |
 | `mem.low.*` | the lowest free heap seen during any decode, and what the decoder, WiFi and lwIP held at that moment |
 | `last_oom.wifi_bytes`, `wifi_blocks`, `lwip_bytes` | the same at the failed allocation |
 | `ota.*` | see "Updating over the air" |
+| `samd51.build` | build number of the display firmware, reported every 30 s (0 = not yet) |
 
 `samd51.resets` works since 0.5.0; before, startup cleared the counter and it
 always read 0. `samd51.link_errors` no longer counts failures around planned
@@ -802,15 +803,16 @@ How to read it:
 The 0.4.0 soak (24 h) had three such events, all fixed by the first retry.
 In all three the chunk was already complete, `socket_pending` was 0, and
 ~45 KB was in use outside the decoder. That rules out the next chunk and
-points at the WiFi driver's receive buffers, without proving it. 0.5.0
-records the owner (`mem`, above) and lowers the driver's limit from 32
-buffers to 12. How to judge it: if `mem.wifi_peak` reaches roughly 20 KB and
-out-of-memory events stop, the buffers were the cause; if events continue
-with a small `wifi_bytes`, something else holds the memory.
+points at the WiFi driver's receive buffers. 0.5.0 records the owner (`mem`,
+above) and limits the buffers. A 56-hour soak with a limit of 12 confirmed
+it: no out-of-memory event, and at the lowest free heap during a decode
+(7.8 KB) the WiFi driver held 43 KB. `mem.wifi_peak` was exactly the ~19 KB
+it always holds plus 12 buffers. The limit is now 8, which leaves ~10 KB more.
 
 ## Updating over the air (0.5.0)
 
-> Not yet tested on hardware.
+> Tested on hardware: a normal update of both chips. Not yet: going back to
+> the previous version, and refusing a file for another board.
 
 One file updates both chips: `tronbyt-m4-esp32-app-<version>.bin` is the
 ESP32 application with the SAMD51 firmware of the same release inside. In
@@ -1220,11 +1222,13 @@ browser installer (commit 7da39a7):
   restarts on purpose (8 after a portal save in this test), so that
   counter is not zero after setup.
 
-**0.5.0 has not run on hardware yet.** It builds, and the installer's
-offline tests pass. Everything new is untested on the board: the two-slot
-layout, over-the-air updates of both chips and their rollback, the WiFi
-buffer limit and memory accounting, the **NO SERVER** setup screen, the
-planned-restart handling, and "Update both chips, keep saved settings".
+**0.5.0**, tested on hardware: the move from 0.4.0 to the two-slot layout
+with the settings kept (written with esptool), an over-the-air update of both
+chips, and a 56-hour soak with 12 WiFi buffers (84,152 images, no resets,
+disconnects, link errors or out-of-memory events). Not yet tested: 8 WiFi
+buffers, going back after a bad update, refusing a file for another board,
+the **NO SERVER** setup screen, and the installer page's "Update both chips,
+keep saved settings".
 
 Not yet run on hardware (0.4.0):
 

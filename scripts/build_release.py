@@ -18,7 +18,9 @@ compiled in:
   releases/<version>/SHA256SUMS
 
 --build N overrides FW_BUILD and writes to releases/<version>-build<N>/, to
-test an over-the-air update without changing the version.
+test an over-the-air update without changing the version. With --crash-test
+as well, the ESP32 crashes 10 s after booting the update, to test that the
+board goes back to its previous version (never publish that one).
 
 UF2: family 0x55114460 (SAMD51), base address 0x4000 (after the UF2
 bootloader), the same as `uf2conv.py -f 0x55114460 -b 0x4000`. If uf2conv.py
@@ -188,10 +190,13 @@ def check_update_image(path, samd_bin):
 def main():
     version = firmware_version()
     flags = "-DTRONBYT_NO_SECRETS"
-    if len(sys.argv) == 3 and sys.argv[1] == "--build":
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--build" and sys.argv[3:] in ([], ["--crash-test"]):
         build = int(sys.argv[2])
         flags += " -DFW_BUILD=%d" % build
         version += "-build%d" % build
+        if sys.argv[3:]:
+            flags += " -DOTA_TEST_CRASH"
+            version += "-crashtest"
     elif len(sys.argv) != 1:
         sys.exit(__doc__)
     out_dir = os.path.join(ROOT, "releases", version)
