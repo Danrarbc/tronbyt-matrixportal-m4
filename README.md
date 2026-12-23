@@ -5,7 +5,8 @@
 > "Test status"). 0.4.0 adds a WiFi setup portal, so release images carry no
 > WiFi or Tronbyt credentials and install from a browser; it has been
 > installed from stock NINA and run through the portal and its failure
-> paths on hardware.
+> paths on hardware. 0.5.0 adds over-the-air updates of both chips; going
+> to it from 0.4.0 takes one more USB install.
 
 The Matrix Portal M4 has two processors:
 
@@ -150,11 +151,11 @@ release's files into `web/firmware/` and write its manifest (`web/firmware/`
 is gitignored):
 
 ```bash
-mkdir -p web/firmware && cp releases/0.4.0/tronbyt-m4-* releases/0.4.0/SHA256SUMS web/firmware/
+mkdir -p web/firmware && cp releases/0.5.0/tronbyt-m4-* releases/0.5.0/SHA256SUMS web/firmware/
 ```
 
 ```bash
-python3 scripts/pages_manifest.py web/firmware v0.4.0-local
+python3 scripts/pages_manifest.py web/firmware v0.5.0-local
 ```
 
 ```bash
@@ -816,10 +817,24 @@ it always holds plus 12 buffers. The limit is now 8, which leaves ~10 KB more.
 > update that crashed 10 s after booting.
 
 One file updates both chips: `tronbyt-m4-esp32-app-<version>.bin` is the
-ESP32 application with the SAMD51 firmware of the same release inside. In
-Tronbyt Manager, upload it as a custom firmware file on the device's update
-page. The server then sends the board `{"ota_url": "..."}` (or the
-`Tronbyt-OTA-URL` header with `/next` polling).
+ESP32 application with the SAMD51 firmware of the same release inside. The
+Tronbyt server takes it as a custom firmware upload for the device, and then
+sends the board `{"ota_url": "..."}` (or the `Tronbyt-OTA-URL` header with
+`/next` polling).
+
+**Sending it from Tronbyt Manager.** Manager hides its custom firmware
+upload for this board, because it shows it only for device types it knows
+to support updates, running Tronbyt's own firmware 1.4.6 or later. The
+server accepts the upload all the same. On the device's page in Manager,
+open the browser's JavaScript console, paste this, and use the form that
+appears at the top of the page:
+
+```js
+document.body.insertAdjacentHTML('afterbegin', '<form method="post" enctype="multipart/form-data" action="/devices/' + location.pathname.split('/')[2] + '/ota"><input type="file" name="firmware_file" accept=".bin"> <button>Send update</button></form>')
+```
+
+Choose the file, click **Send update**, and leave the board powered until it
+shows images again (about two minutes).
 
 **Needs 0.5.0 installed over USB once**, with the installer page: 0.4.0 and
 older have a single application slot (`ota.ready` in `/status` is false).
@@ -1219,7 +1234,7 @@ browser installer (commit 7da39a7):
 - 24-hour soak (2026-12-18/19): 1,441 of 1,441 minutes answered, no resets,
   35,407 images, none skipped; three out-of-memory decodes, each fixed by
   the first retry.
-- Known cosmetic issue (fixed in 0.5.0): the SAMD51 counts `link_errors` while the ESP32
+- Known cosmetic issue (mostly fixed in 0.5.0; one update there still counted 3): the SAMD51 counts `link_errors` while the ESP32
   restarts on purpose (8 after a portal save in this test), so that
   counter is not zero after setup.
 

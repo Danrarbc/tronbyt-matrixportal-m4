@@ -133,8 +133,8 @@ async function releaseFile(kind) {
     const res = await fetch("./firmware/" + m.files[kind].name);
     if (res.ok) return new Uint8Array(await res.arrayBuffer());
   } catch {}
-  const names = { samd51: "tronbyt-m4-samd51-0.4.0.uf2", esp32: "tronbyt-m4-esp32-0.4.0.bin" };
-  const res = await fetch("../releases/0.4.0/" + names[kind]);
+  const names = { samd51: "tronbyt-m4-samd51-0.5.0.uf2", esp32: "tronbyt-m4-esp32-0.5.0.bin" };
+  const res = await fetch("../releases/0.5.0/" + names[kind]);
   return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
 }
 
