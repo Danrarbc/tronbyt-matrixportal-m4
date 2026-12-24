@@ -808,7 +808,8 @@ points at the WiFi driver's receive buffers. 0.5.0 records the owner (`mem`,
 above) and limits the buffers. A 56-hour soak with a limit of 12 confirmed
 it: no out-of-memory event, and at the lowest free heap during a decode
 (7.8 KB) the WiFi driver held 43 KB. `mem.wifi_peak` was exactly the ~19 KB
-it always holds plus 12 buffers. The limit is now 8, which leaves ~10 KB more.
+it always holds plus 12 buffers. The limit is now 8: in a 24-hour
+soak the lowest free heap was 13.1 KB, against 5.4 KB with 12.
 
 ## Updating over the air (0.5.0)
 
@@ -1242,9 +1243,12 @@ browser installer (commit 7da39a7):
 with the settings kept (written with esptool), an over-the-air update of both
 chips, and a 56-hour soak with 12 WiFi buffers (84,152 images, no resets,
 disconnects, link errors or out-of-memory events). Refusing a file for another
-chip and going back after an update that crashes work too. Not yet tested: a
-long run with 8 WiFi buffers, the **NO SERVER** setup screen, and the installer page's "Update both chips,
-keep saved settings".
+chip and going back after an update that crashes work too. The released build
+(502, 8 WiFi buffers) then passed a 24-hour soak (2026-12-23/24): 1,441 of
+1,441 minutes answered, 35,395 images, no resets, skipped images, disconnects
+or out-of-memory events, and never less than 13.1 KB of free heap (5.4 KB
+with 12 buffers). Not yet tested: the **NO SERVER** setup screen, and the
+installer page's "Update both chips, keep saved settings".
 
 Not yet run on hardware (0.4.0):
 
